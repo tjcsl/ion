@@ -411,7 +411,12 @@
                             {% for member in members %}
                                 <tr class="student-attendance-row bbcu-selector">
                                     {% if show_checkboxes %}
-                                        <td class="present-checkbox"><input type="checkbox" name="{{ member.id }}"{% if member.present or member.pass_present %} checked{% endif %}></td>
+                                        <td class="present-checkbox">
+                                            <input type="checkbox" name="{{ member.id }}"{% if member.present or member.pass_present %} checked{% endif %}>
+                                            {% if member.present or member.pass_present %}
+                                                <input type="hidden" name="initially_present" value="{{ member.id }}">
+                                            {% endif %}
+                                        </td>
                                     {% elif show_icons %}
                                         <td class="present-checkbox">
                                             {% if member.present or member.pass_present %}
@@ -483,6 +488,41 @@
                         </tfoot>
                     </table>
                 </form>
+
+                {% if not no_edit_perm and not edit_perm_cancelled and show_checkboxes and not show_icons %}
+                <div class="print-hide">
+                    <p>Attendance code: <strong>{{ scheduled_activity.attendance_code }}</strong></p>
+                    <form method="post">
+                        {% csrf_token %}
+                        <label for="attendance-mode">Code mode</label>
+                        <select id="attendance-mode" name="att_code_mode">
+                            {% for value, label in scheduled_activity.mode_choices %}
+                                <option value="{{ value }}"{% if scheduled_activity.code_mode == value %} selected{% endif %}>
+                                    {{ label }}{% if value == 0 and auto_window %} ({{ auto_window.0|time:"g:i A" }}–{{ auto_window.1|time:"g:i A" }}){% endif %}
+                                </option>
+                            {% endfor %}
+                        </select>
+                        <button type="submit">Save mode</button>
+                    </form>
+                    <button type="button" id="show-attendance-qr">Show QR code</button>
+                    <dialog id="attendance-qr" data-url="{{ qr_url }}">
+                        <p>Scan the QR code or enter <strong>{{ scheduled_activity.attendance_code }}</strong> in Ion.</p>
+                        <div id="attendance-qr-image"></div>
+                        <form method="dialog"><button>Close</button></form>
+                    </dialog>
+                </div>
+                <script src="{% static 'vendor/qr-code-styling.js' %}"></script>
+                <script>
+                    document.getElementById('show-attendance-qr').addEventListener('click', () => {
+                        const dialog = document.getElementById('attendance-qr');
+                        const image = document.getElementById('attendance-qr-image');
+                        if (!image.hasChildNodes()) {
+                            new QRCodeStyling({width: 320, height: 320, data: dialog.dataset.url}).append(image);
+                        }
+                        dialog.showModal();
+                    });
+                </script>
+                {% endif %}
 
                 <br>
                 {% if not request.user.is_restricted %}

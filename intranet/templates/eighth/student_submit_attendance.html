@@ -1,0 +1,21 @@
+{% extends "page_with_nav.html" %}
+
+{% block title %}{{ block.super }} - Submit Attendance{% endblock %}
+
+{% block main %}
+<div class="primary-content">
+    <h2>Attendance for {{ activity.full_title }}</h2>
+    <p>{{ activity.block.date|date:"M j" }}, 8{{ activity.block.block_letter }}</p>
+    {% if message %}<p role="status">{{ message }}</p>{% endif %}
+    {% if show_form %}
+        <form method="post" action="{% url 'student_attendance' activity.pk %}">
+            {% csrf_token %}
+            <label for="attendance-code">Attendance code</label>
+            <input id="attendance-code" name="code" value="{{ code|default_if_none:'' }}" required
+                   size="8" maxlength="6" pattern="[A-Za-z0-9]{6}" autocapitalize="characters">
+            <button type="submit">Submit attendance</button>
+        </form>
+    {% endif %}
+    <p><a href="{% url 'index' %}">Return to Dashboard</a></p>
+</div>
+{% endblock %}
