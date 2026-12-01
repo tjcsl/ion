@@ -424,16 +424,19 @@ class EighthActivity(AbstractBaseEighthModel):
         """
         return self.frequent_users.count() > (settings.SIMILAR_THRESHOLD * 2)
 
-    def is_subscribable_for_user(self, user) -> bool:
+    def is_subscribable_for_user(self, user, is_eighth_admin: bool | None = None) -> bool:
         """Returns whether a user can subscribe to the activity.
 
         Args:
             user: The user to check.
+            is_eighth_admin: Optional precomputed ``user.is_eighth_admin`` value to avoid repeated queries.
 
         Returns:
             Whether the user can subscribe to the activity.
         """
-        return user.is_eighth_admin or (
+        if is_eighth_admin is None:
+            is_eighth_admin = user.is_eighth_admin
+        return is_eighth_admin or (
             self.subscriptions_enabled
             and user.is_authenticated
             and (

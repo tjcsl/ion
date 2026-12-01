@@ -100,10 +100,15 @@ class EighthBlockDetailSerializer(serializers.Serializer):
         subscribed_activities=None,
         recommended_activities=None,
         available_restricted_acts=None,
+        stickied_activities=None,
+        is_eighth_admin=None,
+        request_is_eighth_admin=None,
     ):
         activity = scheduled_activity.activity
         if user:
-            is_non_student_admin = user.is_eighth_admin and not user.is_student
+            if is_eighth_admin is None:
+                is_eighth_admin = user.is_eighth_admin
+            is_non_student_admin = is_eighth_admin and not user.is_student
         else:
             is_non_student_admin = False
         restricted_for_user = scheduled_activity.get_restricted() and not is_non_student_admin and (activity.id not in available_restricted_acts)
@@ -112,7 +117,14 @@ class EighthBlockDetailSerializer(serializers.Serializer):
         if scheduled_activity.title:
             prefix += " - " + scheduled_activity.title
         middle = " (R)" if restricted_for_user else ""
-        if user is not None and scheduled_activity.is_user_stickied(user):
+        is_activity_sticky = scheduled_activity.is_activity_sticky()
+        if user is None:
+            is_user_stickied = False
+        elif stickied_activities is not None:
+            is_user_stickied = is_activity_sticky or (scheduled_activity.id in stickied_activities)
+        else:
+            is_user_stickied = scheduled_activity.is_user_stickied(user)
+        if is_user_stickied:
             suffix = " (S)"
         else:
             suffix = ""
@@ -123,8 +135,11 @@ class EighthBlockDetailSerializer(serializers.Serializer):
         name_with_flags = prefix + middle + suffix
         name_with_flags_for_user = prefix + (middle if restricted_for_user else "") + suffix
 
-        is_activity_sticky = scheduled_activity.is_activity_sticky()
-        subscriptions_enabled = activity.is_subscribable_for_user(request.user) if request is not None else activity.subscriptions_enabled
+        subscriptions_enabled = (
+            activity.is_subscribable_for_user(request.user, is_eighth_admin=request_is_eighth_admin)
+            if request is not None
+            else activity.subscriptions_enabled
+        )
 
         activity_info = {
             "id": activity.id,
@@ -158,7 +173,7 @@ class EighthBlockDetailSerializer(serializers.Serializer):
             "presign": activity.presign,
             "presign_time": scheduled_activity.is_too_early_to_signup()[1].strftime("%A, %B %-d at %-I:%M %p"),
             "sticky": is_activity_sticky,
-            "user_sticky": scheduled_activity.is_user_stickied(user) and not is_activity_sticky,
+            "user_sticky": is_user_stickied and not is_activity_sticky,
             "finance": "",  # TODO: refactor JS to remove this
             "title": scheduled_activity.title,
             "comments": scheduled_activity.comments,  # TODO: refactor JS to remove this
@@ -186,6 +201,9 @@ class EighthBlockDetailSerializer(serializers.Serializer):
         block_id,
         activity_id,
         scheduled_activity=None,
+        stickied_activities=None,
+        is_eighth_admin=None,
+        request_is_eighth_admin=None,
     ):
         if scheduled_activity is None:
             scheduled_activity = EighthScheduledActivity.objects.get(block_id=block_id, activity_id=activity_id)
@@ -197,6 +215,9 @@ class EighthBlockDetailSerializer(serializers.Serializer):
             subscribed_activities,
             recommended_activities,
             available_restricted_acts,
+            stickied_activities=stickied_activities,
+            is_eighth_admin=is_eighth_admin,
+            request_is_eighth_admin=request_is_eighth_admin,
         )
 
     def get_scheduled_activity(self, scheduled_activity_id):
@@ -204,21 +225,44 @@ class EighthBlockDetailSerializer(serializers.Serializer):
 
     @transaction.atomic
     def fetch_activity_list_with_metadata(self, block):
-        user = self.context.get("user", self.context["request"].user)
+        request_user = self.context["request"].user
+        user = self.context.get("user", request_user)
 
         if user:
             favorited_activities = set(user.favorited_activity_set.values_list("id", flat=True))
             recommended_activities = user.recommended_activities
             subscribed_activities = set(user.subscribed_activity_set.values_list("id", flat=True))
+            stickied_activities = set(EighthScheduledActivity.objects.filter(block=block, sticky_students=user).values_list("id", flat=True))
+            is_eighth_admin = user.is_eighth_admin
         else:
             favorited_activities = set()
             recommended_activities = set()
             subscribed_activities = set()
+            stickied_activities = set()
+            is_eighth_admin = False
+
+        if request_user == user:
+            request_is_eighth_admin = is_eighth_admin
+        elif request_user:
+            request_is_eighth_admin = request_user.is_eighth_admin
+        else:
+            request_is_eighth_admin = False
 
         available_restricted_acts = EighthActivity.restricted_activities_available_to_user(user)
 
         activity_list = FallbackDict(
-            functools.partial(self.get_activity, user, favorited_activities, recommended_activities, available_restricted_acts, block.id)
+            functools.partial(
+                self.get_activity,
+                user,
+                favorited_activities,
+                subscribed_activities,
+                recommended_activities,
+                available_restricted_acts,
+                block.id,
+                stickied_activities=stickied_activities,
+                is_eighth_admin=is_eighth_admin,
+                request_is_eighth_admin=request_is_eighth_admin,
+            )
         )
         scheduled_activity_to_activity_map = FallbackDict(self.get_scheduled_activity)
 
@@ -234,7 +278,17 @@ class EighthBlockDetailSerializer(serializers.Serializer):
         for scheduled_activity in scheduled_activities:
             # Avoid re-fetching scheduled_activity.
             activity_info = self.get_activity(
-                user, favorited_activities, subscribed_activities, recommended_activities, available_restricted_acts, None, None, scheduled_activity
+                user,
+                favorited_activities,
+                subscribed_activities,
+                recommended_activities,
+                available_restricted_acts,
+                None,
+                None,
+                scheduled_activity,
+                stickied_activities=stickied_activities,
+                is_eighth_admin=is_eighth_admin,
+                request_is_eighth_admin=request_is_eighth_admin,
             )
             activity = scheduled_activity.activity
             scheduled_activity_to_activity_map[scheduled_activity.id] = activity.id
