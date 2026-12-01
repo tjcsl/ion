@@ -8,7 +8,7 @@ from django.contrib.auth.decorators import login_required
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 
-from ...utils.html import safe_html
+from ...utils.html import safe_html_with_inline_images
 from ..auth.decorators import deny_restricted
 from .forms import EnrichmentActivityForm
 from .models import EnrichmentActivity
@@ -292,10 +292,9 @@ def add_enrichment_view(request):
     if request.method == "POST":
         form = EnrichmentActivityForm(data=request.POST)
         if form.is_valid():
+            form.instance.description = safe_html_with_inline_images(form.instance.description, request=request)
             obj = form.save()
             obj.user = request.user
-            # SAFE HTML
-            obj.description = safe_html(obj.description)
 
             logger.info("Admin %s added enrichment activity: %s (%s)", request.user, obj, obj.id)
             obj.save()
@@ -327,9 +326,8 @@ def modify_enrichment_view(request, enrichment_id):
     if request.method == "POST":
         form = EnrichmentActivityForm(data=request.POST, instance=enrichment)
         if form.is_valid():
+            form.instance.description = safe_html_with_inline_images(form.instance.description, request=request)
             obj = form.save()
-            # SAFE HTML
-            obj.description = safe_html(obj.description)
             obj.save()
             messages.success(request, "Successfully modified enrichment activity.")
             logger.info("Admin %s modified enrichment activity: %s (%s)", request.user, obj, obj.id)

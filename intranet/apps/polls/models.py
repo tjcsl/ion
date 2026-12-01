@@ -64,7 +64,7 @@ class Poll(models.Model):
     objects = PollManager()
 
     title = models.CharField(max_length=100)
-    description = models.CharField(max_length=500)
+    description = models.TextField()
     start_time = models.DateTimeField()
     end_time = models.DateTimeField()
     visible = models.BooleanField(default=False)
@@ -162,7 +162,7 @@ class Question(models.Model):
     """
 
     poll = models.ForeignKey(Poll, on_delete=models.CASCADE)
-    question = models.CharField(max_length=500)
+    question = models.TextField()
     num = models.IntegerField()
     STD = "STD"
     ELECTION = "ELC"
@@ -247,7 +247,7 @@ class Choice(models.Model):  # individual answer choices
 
     question = models.ForeignKey(Question, on_delete=models.CASCADE)
     num = models.IntegerField()
-    info = models.CharField(max_length=1000)
+    info = models.TextField()
 
     def trunc_info(self):
         comp = strip_tags(self.info)

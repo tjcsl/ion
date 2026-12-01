@@ -16,7 +16,7 @@ from django.utils import timezone
 from pyrankvote import Ballot
 
 from ...utils.date import get_senior_graduation_year
-from ...utils.html import safe_html
+from ...utils.html import safe_html, safe_html_with_inline_images
 from ...utils.locking import lock_on
 from ..auth.decorators import deny_restricted
 from .forms import PollForm
@@ -649,7 +649,7 @@ def add_poll_view(request):
         return redirect("polls")
 
     if request.method == "POST":
-        form = PollForm(data=request.POST)
+        form = PollForm(data=request.POST, request=request)
         question_data = request.POST.get("question_data", None)
         flag = True
         if not question_data:
@@ -660,7 +660,7 @@ def add_poll_view(request):
 
             instance = form.save()
 
-            process_question_data(instance, question_data)
+            process_question_data(instance, question_data, request=request)
 
             messages.success(request, "The poll has been created.")
             return redirect("polls")
@@ -684,7 +684,7 @@ def modify_poll_view(request, poll_id):
         messages.error(request, "Warning: you are editing a closed poll.")
 
     if request.method == "POST":
-        form = PollForm(data=request.POST, instance=poll)
+        form = PollForm(data=request.POST, instance=poll, request=request)
         question_data = request.POST.get("question_data", None)
         flag = True
         if not question_data:
@@ -694,7 +694,7 @@ def modify_poll_view(request, poll_id):
         if flag and form.is_valid():
             instance = form.save()
 
-            process_question_data(instance, question_data)
+            process_question_data(instance, question_data, request=request)
 
             messages.success(request, "The poll has been modified.")
             return redirect("polls")
@@ -733,7 +733,7 @@ def delete_poll_view(request, poll_id):
     return render(request, "polls/delete.html", {"poll": poll})
 
 
-def process_question_data(instance, question_data):
+def process_question_data(instance, question_data, *, request=None):
     # Remove all questions not returned by client
     instance.question_set.exclude(pk__in=[x["pk"] for x in question_data if "pk" in x]).delete()
 
@@ -746,7 +746,7 @@ def process_question_data(instance, question_data):
         if "pk" in q:
             # Question already exists
             question = instance.question_set.get(pk=q["pk"])
-            question.question = safe_html(q["question"]).strip()
+            question.question = safe_html_with_inline_images(q["question"], request=request).strip()
             question.num = count
             question.type = q.get("type", "STD")
             question.max_choices = q.get("max_choices", 1)
@@ -757,23 +757,32 @@ def process_question_data(instance, question_data):
         else:
             # Question does not exist
             question = Question.objects.create(
-                poll=instance, question=safe_html(q["question"]).strip(), num=count, type=q.get("type", "STD"), max_choices=q.get("max_choices", 1)
+                poll=instance,
+                question=safe_html_with_inline_images(q["question"], request=request).strip(),
+                num=count,
+                type=q.get("type", "STD"),
+                max_choices=q.get("max_choices", 1),
             )
 
+        allow_inline_choice_images = question.is_choice() and (not question.is_rank_choice() or instance.is_election)
         choice_count = 1
         for c in q.get("choices", []):
             if not c.get("info", None):
                 # Don't add choice if no text is entered
                 continue
+            if allow_inline_choice_images:
+                choice_info = safe_html_with_inline_images(c["info"], request=request).strip()
+            else:
+                choice_info = safe_html(c["info"]).strip()
             if "pk" in c:
                 # Choice already exists
                 choice = question.choice_set.get(pk=c["pk"])
                 choice.num = choice_count
-                choice.info = safe_html(c["info"]).strip()
+                choice.info = choice_info
                 choice.save()
             else:
                 # Choice does not exist
-                choice = Choice.objects.create(question=question, num=choice_count, info=safe_html(c["info"]).strip())
+                choice = Choice.objects.create(question=question, num=choice_count, info=choice_info)
             choice_count += 1
 
         count += 1
