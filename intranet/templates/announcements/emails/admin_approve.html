@@ -1,3 +1,4 @@
+{% load strings %}
 {% with description="Approve announcement" target=info_link name="View announcement" %}
     {% include "email_metadata.html" %}
 {% endwith %}
@@ -6,7 +7,7 @@
 <b>Title:</b> {{ formdata.title }}<br>
 <b>Content:</b><br>
 {% autoescape off %}
-    {{ req.content }}
+    {{ req.content|remove_inline_images }}
 {% endautoescape %}
 <br>
 <b>Submitted by:</b> {{ req.user.full_name }} ({{ req.user.username }})

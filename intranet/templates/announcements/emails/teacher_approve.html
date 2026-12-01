@@ -1,3 +1,4 @@
+{% load strings %}
 {% with description="Announcement needs approval" target=info_link name="View announcement" %}
     {% include "email_metadata.html" %}
 {% endwith %}
@@ -6,7 +7,7 @@
 <b>Title:</b> {{ formdata.title }}<br>
 <b>Content (that will be posted):</b><br>
 {% autoescape off %}
-    {{ formdata.content }}
+    {{ formdata.content|remove_inline_images }}
 {% endautoescape %}
 <br>
 <b>Notes (for you and the Intranet administrators):</b><br>
