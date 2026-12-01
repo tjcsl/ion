@@ -6,7 +6,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.paginator import EmptyPage, PageNotAnInteger, Paginator
 from django.shortcuts import get_object_or_404, redirect, render
 
-from ...utils.html import safe_html
+from ...utils.html import safe_html_with_inline_images
 from ..auth.decorators import deny_restricted
 from .forms import FoundItemForm, LostItemForm
 from .models import FoundItem, LostItem
@@ -48,10 +48,9 @@ def lostitem_add_view(request):
     if request.method == "POST":
         form = LostItemForm(request.POST)
         if form.is_valid():
+            form.instance.description = safe_html_with_inline_images(form.instance.description, request=request)
             obj = form.save()
             obj.user = request.user
-            # SAFE HTML
-            obj.description = safe_html(obj.description)
             obj.save()
             messages.success(request, "Successfully added lost item.")
             return redirect("lostitem_view", obj.id)
@@ -78,9 +77,8 @@ def lostitem_modify_view(request, item_id=None):
     if request.method == "POST":
         form = LostItemForm(request.POST, instance=lostitem)
         if form.is_valid():
+            form.instance.description = safe_html_with_inline_images(form.instance.description, request=request)
             obj = form.save()
-            # SAFE HTML
-            obj.description = safe_html(obj.description)
             obj.save()
             messages.success(request, "Successfully modified lost item.")
             return redirect("lostitem_view", obj.id)
@@ -140,10 +138,9 @@ def founditem_add_view(request):
     if request.method == "POST":
         form = FoundItemForm(request.POST)
         if form.is_valid():
+            form.instance.description = safe_html_with_inline_images(form.instance.description, request=request)
             obj = form.save()
             obj.user = request.user
-            # SAFE HTML
-            obj.description = safe_html(obj.description)
             obj.save()
             messages.success(request, "Successfully added found item.")
             return redirect("founditem_view", obj.id)
@@ -170,9 +167,8 @@ def founditem_modify_view(request, item_id=None):
     if request.method == "POST":
         form = FoundItemForm(request.POST, instance=founditem)
         if form.is_valid():
+            form.instance.description = safe_html_with_inline_images(form.instance.description, request=request)
             obj = form.save()
-            # SAFE HTML
-            obj.description = safe_html(obj.description)
             obj.save()
             messages.success(request, "Successfully modified found item.")
             return redirect("founditem_view", obj.id)

@@ -10,7 +10,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 
 from ...utils.helpers import get_id
-from ...utils.html import safe_html
+from ...utils.html import safe_html_with_inline_images
 from ..auth.decorators import deny_restricted
 from .forms import AdminEventForm, EventForm
 from .models import Event
@@ -330,10 +330,9 @@ def add_event_view(request):
     if request.method == "POST":
         form = EventForm(data=request.POST, all_groups=request.user.has_admin_permission("groups"))
         if form.is_valid():
+            form.instance.description = safe_html_with_inline_images(form.instance.description, request=request)
             obj = form.save()
             obj.user = request.user
-            # SAFE HTML
-            obj.description = safe_html(obj.description)
 
             # auto-approve
             obj.approved = True
@@ -364,10 +363,9 @@ def request_event_view(request):
     if request.method == "POST":
         form = EventForm(data=request.POST, all_groups=request.user.has_admin_permission("groups"))
         if form.is_valid():
+            form.instance.description = safe_html_with_inline_images(form.instance.description, request=request)
             obj = form.save()
             obj.user = request.user
-            # SAFE HTML
-            obj.description = safe_html(obj.description)
 
             messages.success(
                 request, "Your event needs to be approved by an administrator. If approved, it should appear on Intranet within 24 hours."
@@ -403,9 +401,8 @@ def modify_event_view(request, event_id):
     if request.method == "POST":
         form = AdminEventForm(data=request.POST, instance=event, all_groups=request.user.has_admin_permission("groups"))
         if form.is_valid():
+            form.instance.description = safe_html_with_inline_images(form.instance.description, request=request)
             obj = form.save()
-            # SAFE HTML
-            obj.description = safe_html(obj.description)
             obj.save()
             messages.success(request, "Successfully modified event.")
             logger.info("Admin %s modified event: %s (%s)", request.user, obj, obj.id)

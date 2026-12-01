@@ -132,7 +132,7 @@ class Event(models.Model):
     objects = EventManager()
 
     title = models.CharField(max_length=100)
-    description = models.TextField(max_length=10000)
+    description = models.TextField()
     links = models.ManyToManyField("Link", blank=True)
     added = models.DateTimeField(auto_now=True)
     updated = models.DateTimeField(auto_now_add=True)

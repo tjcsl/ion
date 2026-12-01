@@ -9,7 +9,7 @@ from django.utils import timezone
 
 from intranet import settings
 
-from ...utils.html import safe_html
+from ...utils.html import safe_html_with_inline_images
 from ..auth.decorators import announcements_admin_required, deny_restricted
 from ..dashboard.views import dashboard_view
 from ..groups.models import Group
@@ -103,10 +103,9 @@ def request_announcement_view(request):
             if len(teacher_objs) > 2:
                 messages.error(request, "Please select a maximum of 2 teachers to approve this post.")
             else:
+                form.instance.content = safe_html_with_inline_images(form.instance.content, request=request)
                 obj = form.save(commit=True)
                 obj.user = request.user
-                # SAFE HTML
-                obj.content = safe_html(obj.content)
 
                 obj.save()
 
@@ -156,7 +155,7 @@ def add_club_announcement_view(request):
             obj = form.save(commit=False)
             obj.user = request.user
             # SAFE HTML
-            obj.content = safe_html(obj.content)
+            obj.content = safe_html_with_inline_images(obj.content, request=request)
             obj.save()
 
             announcement_posted_hook(request, obj)
@@ -199,7 +198,7 @@ def modify_club_announcement_view(request, announcement_id):
         if form.is_valid():
             obj = form.save(commit=False)
             # SAFE HTML
-            obj.content = safe_html(obj.content)
+            obj.content = safe_html_with_inline_images(obj.content, request=request)
             obj.save()
 
             messages.success(request, "Successfully modified club announcement.")
@@ -241,9 +240,8 @@ def approve_announcement_view(request, req_id):
     if request.method == "POST":
         form = AnnouncementRequestForm(request.POST, instance=req)
         if form.is_valid():
+            form.instance.content = safe_html_with_inline_images(form.instance.content, request=request)
             obj = form.save(commit=True)
-            # SAFE HTML
-            obj.content = safe_html(obj.content)
             obj.save()
             if "approve" in request.POST:
                 obj.teachers_approved.add(request.user)
@@ -292,9 +290,8 @@ def admin_approve_announcement_view(request, req_id):
         form = AnnouncementRequestForm(request.POST, instance=req)
         admin_form = AnnouncementAdminForm(request.POST)
         if form.is_valid() and admin_form.is_valid():
+            form.instance.content = safe_html_with_inline_images(form.instance.content, request=request)
             req = form.save(commit=True)
-            # SAFE HTML
-            req.content = safe_html(req.content)
             if "approve" in request.POST:
                 groups = []
                 if "groups" in request.POST:
@@ -359,10 +356,9 @@ def add_announcement_view(request):
     if request.method == "POST":
         form = AnnouncementForm(request.POST)
         if form.is_valid():
+            form.instance.content = safe_html_with_inline_images(form.instance.content, request=request)
             obj = form.save()
             obj.user = request.user
-            # SAFE HTML
-            obj.content = safe_html(obj.content)
             obj.save()
             announcement_posted_hook(request, obj)
             messages.success(request, "Successfully added announcement.")
@@ -404,6 +400,7 @@ def modify_announcement_view(request, announcement_id=None):
         announcement = get_object_or_404(Announcement, id=announcement_id)
         form = AnnouncementEditForm(request.POST, instance=announcement)
         if form.is_valid():
+            form.instance.content = safe_html_with_inline_images(form.instance.content, request=request)
             obj = form.save()
             if form.cleaned_data.get("update_added_date"):
                 obj.added = timezone.now()
@@ -412,8 +409,6 @@ def modify_announcement_view(request, announcement_id=None):
                 obj.notify_email_all = form.cleaned_data["notify_email_all_resend"]
                 obj.save()
                 announcement_posted_hook(request, obj)
-            # SAFE HTML
-            obj.content = safe_html(obj.content)
             obj.save()
             messages.success(request, "Successfully modified announcement.")
             logger.info("Admin %s modified announcement: %s (%s)", request.user, announcement, announcement.id)

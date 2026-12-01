@@ -1,14 +1,18 @@
 from django import forms
 
-from ...utils.html import safe_html
+from ...utils.html import safe_html_with_inline_images
 from .models import Poll
 
 
 class PollForm(forms.ModelForm):
+    def __init__(self, *args, request=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.request = request
+
     def clean_description(self):
         desc = self.cleaned_data["description"]
         # SAFE HTML
-        desc = safe_html(desc)
+        desc = safe_html_with_inline_images(desc, request=self.request)
         return desc
 
     class Meta:

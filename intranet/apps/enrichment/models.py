@@ -40,7 +40,7 @@ class EnrichmentActivity(models.Model):
     objects = EnrichmentActivityManager()
 
     title = models.CharField(max_length=100)
-    description = models.TextField(max_length=10000)
+    description = models.TextField()
     added = models.DateTimeField(auto_now=True)
 
     time = models.DateTimeField(blank=True, null=True)
