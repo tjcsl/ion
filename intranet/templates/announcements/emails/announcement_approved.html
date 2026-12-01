@@ -1,3 +1,4 @@
+{% load strings %}
 {% with description="Announcement approved" target=info_link name="View" %}
     {% include "email_metadata.html" %}
 {% endwith %}
@@ -23,7 +24,7 @@
 <h2>{{ announcement.title }}</h2>
 
 {% autoescape off %}
-{{ announcement.content|truncatewords_html:30 }}
+{{ announcement.content|remove_inline_images|truncatewords_html:30 }}
 {% endautoescape %}
 
 <p><a href="{{ info_link }}">View this announcement on Intranet</a></p>

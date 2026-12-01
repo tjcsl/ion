@@ -36,14 +36,15 @@ def request_announcement_email(request, form, obj):
         emails.append(teacher.tj_email)
     logger.info("%s: Announcement request to %s, %s", request.user, teachers, emails)
     base_url = request.build_absolute_uri(reverse("index"))
+    formdata = form.data.copy()
+    formdata["content"] = obj.content
     data = {
         "teachers": teachers,
         "user": request.user,
-        "formdata": form.data,
+        "formdata": formdata,
         "info_link": request.build_absolute_uri(reverse("approve_announcement", args=[obj.id])),
         "base_url": base_url,
     }
-    logger.info("%s: Announcement request %s", request.user, data)
     email_send_task.delay("announcements/emails/teacher_approve.txt", "announcements/emails/teacher_approve.html", data, subject, emails)
 
 
