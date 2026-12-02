@@ -139,14 +139,17 @@ $(function () {
         }
 
         //Speed multiplier for the snow falling
+        // Past this, bigger/faster snow just makes the page unusable.
+        var effectStreak = Math.min(Math.abs(parseInt(dayStreak)) || 1, 20);
+
         if (typeof sinkspeed === "undefined") {
             //They have more elements and do piling. This increases the amount of time it takes for significant slowdown.
-            var sinkspeed = fastbrowser ? dayStreak / 6 : 0.5;
+            var sinkspeed = fastbrowser ? effectStreak / 6 : 0.5;
         }
 
         if (typeof snowmaxsize === "undefined" || typeof snowminsize === "undefined") {
             //Maximum size of snowflakes
-            var snowmaxsize = mobile ? 44 : 20 + 2*Math.abs(parseInt(dayStreak));
+            var snowmaxsize = mobile ? 44 : 20 + 2 * effectStreak;
             //Miniumum size of snowflakes
             var snowminsize = mobile ? 16 : 8;
         }
@@ -163,6 +166,10 @@ $(function () {
 
         //IE cannot do canvas
         fastpile = fastpile && !ie;
+        //Max flakes left behind in the pile. Each one is a DOM node, so without a cap
+        //the pile grows forever and eventually crashes the tab.
+        var maxpiled = 300;
+        var piledcount = 0;
         //Resolution of snow depth data
         var heightbuckets = 200;
         //End Config
@@ -422,9 +429,14 @@ $(function () {
                     var tempsnowletter = snowflakes[i].innerHTML;
 
                     if ((snowheight[bucket + 1] - snowheight[bucket] < 5 && snowheight[bucket - 1] - snowheight[bucket] < 5) || snowy[i] >= screenheight) {
-                        snowheight[bucket] = (snowy[i] < snowheight[bucket]) ? snowy[i] : snowheight[bucket];
-                        snowflakes[i] = document.createElement("span");
-                        snowflakes[i].innerHTML = tempsnowletter;
+                        //Once the pile is full, recycle the flake instead of leaving it behind.
+                        var leavepiled = piledcount < maxpiled;
+                        if (leavepiled) {
+                            piledcount++;
+                            snowheight[bucket] = (snowy[i] < snowheight[bucket]) ? snowy[i] : snowheight[bucket];
+                            snowflakes[i] = document.createElement("span");
+                            snowflakes[i].innerHTML = tempsnowletter;
+                        }
                         snowflakes[i].style.color = snowcolor[Math.floor(Math.random() * snowcolor.length)];
                         snowflakes[i].style.fontFamily = snowtype[Math.floor(Math.random() * snowtype.length)];
                         snowsize = Math.floor(Math.random() * snowsizerange) + snowminsize;
@@ -437,7 +449,7 @@ $(function () {
                         snowflakes[i].style.top = snowy[i] + "px";
                         snowflakes[i].fall = sinkspeed * snowsize / 5;
                         snowflakes[i].style.zIndex = "-1";
-                        container.appendChild(snowflakes[i]);
+                        if (leavepiled) container.appendChild(snowflakes[i]);
                     }
                 }
             }
