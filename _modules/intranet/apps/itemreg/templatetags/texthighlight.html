@@ -351,7 +351,6 @@
 <li class="toctree-l2 has-children"><a class="reference internal" href="../../../../../reference_index/apps/api.html">api</a><input aria-label="Toggle navigation of api" class="toctree-checkbox" id="toctree-checkbox-23" name="toctree-checkbox-23" role="switch" type="checkbox"/><label for="toctree-checkbox-23"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l3 has-children"><a class="reference internal" href="../../../../../reference/intranet.apps.api.authentication.html">authentication</a><input aria-label="Toggle navigation of authentication" class="toctree-checkbox" id="toctree-checkbox-24" name="toctree-checkbox-24" role="switch" type="checkbox"/><label for="toctree-checkbox-24"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l4"><a class="reference internal" href="../../../../../reference/intranet.apps.api.authentication.ApiBasicAuthentication.html">ApiBasicAuthentication</a></li>
-<li class="toctree-l4"><a class="reference internal" href="../../../../../reference/intranet.apps.api.authentication.CsrfExemptSessionAuthentication.html">CsrfExemptSessionAuthentication</a></li>
 </ul>
 </li>
 <li class="toctree-l3 has-children"><a class="reference internal" href="../../../../../reference/intranet.apps.api.tests.html">tests</a><input aria-label="Toggle navigation of tests" class="toctree-checkbox" id="toctree-checkbox-25" name="toctree-checkbox-25" role="switch" type="checkbox"/><label for="toctree-checkbox-25"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
@@ -1555,6 +1554,8 @@
         <article role="main" id="furo-main-content">
           <h1>Source code for intranet.apps.itemreg.templatetags.texthighlight</h1><div class="highlight"><pre>
 <span></span><span class="kn">from</span><span class="w"> </span><span class="nn">django</span><span class="w"> </span><span class="kn">import</span> <span class="n">template</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">django.utils.html</span><span class="w"> </span><span class="kn">import</span> <span class="n">escape</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">django.utils.safestring</span><span class="w"> </span><span class="kn">import</span> <span class="n">mark_safe</span>
 
 <span class="n">register</span> <span class="o">=</span> <span class="n">template</span><span class="o">.</span><span class="n">Library</span><span class="p">()</span>
 
@@ -1563,14 +1564,17 @@
 <a class="viewcode-back" href="../../../../../reference/intranet.apps.itemreg.templatetags.texthighlight.html#intranet.apps.itemreg.templatetags.texthighlight.highlight">[docs]</a>
 <span class="nd">@register</span><span class="o">.</span><span class="n">filter</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">highlight</span><span class="p">(</span><span class="n">str1</span><span class="p">,</span> <span class="n">str2</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Highlight str1 with the contents of str2."""</span>
+<span class="w">    </span><span class="sd">"""Highlight occurrences of str2 within str1, escaping all values."""</span>
     <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">str2</span><span class="p">,</span> <span class="nb">list</span><span class="p">):</span>
         <span class="n">str2</span> <span class="o">=</span> <span class="n">str2</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
 
     <span class="k">if</span> <span class="n">str1</span> <span class="ow">and</span> <span class="n">str2</span> <span class="ow">and</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">str2</span><span class="p">,</span> <span class="nb">str</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">str1</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="n">str2</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"&lt;b&gt;</span><span class="si">{</span><span class="n">str2</span><span class="si">}</span><span class="s2">&lt;/b&gt;"</span><span class="p">)</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">str1</span></div>
+        <span class="c1"># Coerce to str so non-string values (e.g. screen_size) can be split.</span>
+        <span class="n">parts</span> <span class="o">=</span> <span class="nb">str</span><span class="p">(</span><span class="n">str1</span><span class="p">)</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">str2</span><span class="p">)</span>
+        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">parts</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">mark_safe</span><span class="p">(</span><span class="sa">f</span><span class="s2">"&lt;b&gt;</span><span class="si">{</span><span class="n">escape</span><span class="p">(</span><span class="n">str2</span><span class="p">)</span><span class="si">}</span><span class="s2">&lt;/b&gt;"</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">escape</span><span class="p">(</span><span class="n">part</span><span class="p">)</span> <span class="k">for</span> <span class="n">part</span> <span class="ow">in</span> <span class="n">parts</span><span class="p">))</span>
+
+    <span class="k">return</span> <span class="n">str1</span></div>
 
 </pre></div>
         </article>
@@ -1603,7 +1607,7 @@
       
     </aside>
   </div>
-</div><script src="../../../../../_static/documentation_options.js?v=3a507db8"></script>
+</div><script src="../../../../../_static/documentation_options.js?v=a1991a18"></script>
     <script src="../../../../../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../../../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script src="../../../../../_static/scripts/furo.js?v=46bd48cc"></script>
