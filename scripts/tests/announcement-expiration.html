@@ -1,0 +1,65 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Announcement expiration suggestions regression</title>
+<!-- Serve the repository root over HTTP and open this page in a browser. -->
+<script src="../../intranet/static/vendor/jquery-ui-1.11.0.custom/external/jquery/jquery.js"></script>
+<script src="../../intranet/static/vendor/ckeditor/ckeditor.js"></script>
+<script src="../../intranet/static/js/vendor/chrono.min.js"></script>
+<script src="../../intranet/static/vendor/datetimepicker-2.4.5/jquery.datetimepicker.js"></script>
+<script src="../../intranet/static/vendor/selectize.js-0.12.4/dist/js/standalone/selectize.min.js"></script>
+<script src="../../intranet/static/js/announcement.form.js"></script>
+
+<form id="announcement_form">
+    <label for="content">Announcement</label>
+    <textarea name="content" id="content"></textarea>
+    <div>
+        <label for="id_expiration_date">Expiration</label>
+        <input id="id_expiration_date">
+        <span class="helptext"></span>
+    </div>
+</form>
+<pre id="result">Running…</pre>
+
+<script>
+    // This one-pixel GIF's comment data encodes a date-like base64 substring.
+    const image = '<p><img alt="" src="data:image/gif;base64,' +
+        'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAIf4M+12/15/2026+AAAAADs="></p>';
+    document.querySelector("#content").value = image;
+
+    CKEDITOR.on("instanceReady", async function (event) {
+        const editor = event.editor;
+        const failures = [];
+        const check = (condition, detail) => { if (!condition) failures.push(detail); };
+        const field = () => document.querySelector("#id_expiration_date");
+        const items = () => [...document.querySelectorAll(".exp-suggest-item")];
+        const headerShown = () => $(".exp-header").is(":visible");
+        const change = (html) => new Promise((resolve) => {
+            editor.setData(html, {callback() { editor.fire("change"); resolve(); }});
+        });
+        const result = document.querySelector("#result");
+
+        try {
+            // The form's instanceReady listener may run after this listener.
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            check(editor.getData().includes("data:image/gif;base64,"), "The editor must retain the test image.");
+            check(items().length === 0 && !headerShown(), "An image alone suggested a date on load.");
+
+            await change('<p>Event on <strong>January</strong>&nbsp;12, 2028</p>' + image +
+                '<p>Save the date: January 12, 2028</p>');
+            const genuine = items().find((item) => item.textContent.replace(/\s+/g, " ").includes("January 12, 2028"));
+            check(items().length === 1 && headerShown() && genuine, "Expected only the real, deduplicated date.");
+            genuine?.click();
+            check(field().value === "2028-01-12 23:59:59", "Clicking did not fill the expiration field.");
+
+            await change('<p>See <a href="https://example.test/2026/12/15/">more details</a>.</p>' + image);
+            check(items().length === 0 && !headerShown(), "Image or link markup suggested a date after editing.");
+
+            await change("<p>Monday</p><p>Tuesday</p>");
+            check(items().length === 2, "Paragraph boundaries joined two distinct date words.");
+        } catch (error) {
+            failures.push(error.message);
+        }
+        result.textContent = failures.length ? failures.join("\n") : "PASS";
+        result.dataset.status = failures.length ? "fail" : "pass";
+    });
+</script>

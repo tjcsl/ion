@@ -67,40 +67,22 @@ $(function() {
         width: "600px"
     });
 
-    editor.on("instanceReady", function () {
-        // TODO: Don't duplicate this function. Bad!
-        var text = editor.getData();
-        dates = chrono.parse(text)
-            .sort(function (a, b) {
-                var aDate = a.end ? a.end.date() : a.start.date();
-                var bDate = b.end ? b.end.date() : b.start.date();
-                return bDate.getTime() - aDate.getTime();
-            })
-            .filter(function (val, ind, ary) {
-                if (ind) {
-                    var aDate = val.end ? val.end.date() : val.start.date();
-                    var bDate = ary[ind - 1].end ? ary[ind - 1].end.date() : ary[ind - 1].start.date();
-                    return !ind || aDate.getTime() != bDate.getTime();
-                } else {
-                    return true;
-                }
-            });
-        $(".exp-list").empty();
-        if (dates.length > 0)
-            $(".exp-header").css("display", "block");
-        else
-            $(".exp-header").css("display", "none");
-        for (var i = 0; i < dates.length; i++) {
-            var useDate = dates[i].end ? dates[i].end.date() : dates[i].start.date();
-            var displayDate = useDate.toDateString();
-            $(".exp-list").append(`<li><a class='exp-suggest-item' data-date='${useDate}'>"${dates[i].text}" - ${displayDate}</a></li>`);
-        }
-    });
+    function updateExpirationSuggestions() {
+        // Parse the editor's text, not URLs or embedded image data.
+        var template = document.createElement("template");
+        template.innerHTML = editor.getData();
+        template.content.querySelectorAll("script, style").forEach(function (node) {
+            node.remove();
+        });
+        template.content.querySelectorAll("br, img").forEach(function (node) {
+            node.replaceWith(" ");
+        });
+        template.content.querySelectorAll("p, div, li, blockquote, h1, h2, h3, h4, h5, h6, td, th").forEach(function (node) {
+            node.before(" ");
+            node.after(" ");
+        });
 
-    editor.on("change", function () {
-        // TODO: Optimize by only parsing on new spaces
-        var text = editor.getData();
-        dates = chrono.parse(text)
+        var dates = chrono.parse(template.content.textContent)
             .sort(function (a, b) {
                 var aDate = a.end ? a.end.date() : a.start.date();
                 var bDate = b.end ? b.end.date() : b.start.date();
@@ -110,22 +92,23 @@ $(function() {
                 if (ind) {
                     var aDate = val.end ? val.end.date() : val.start.date();
                     var bDate = ary[ind - 1].end ? ary[ind - 1].end.date() : ary[ind - 1].start.date();
-                    return !ind || aDate.getTime() != bDate.getTime();
-                } else {
-                    return true;
+                    return aDate.getTime() !== bDate.getTime();
                 }
+                return true;
             });
-        $(".exp-list").empty();
-        if (dates.length > 0)
-            $(".exp-header").css("display", "block");
-        else
-            $(".exp-header").css("display", "none");
+        var list = $(".exp-list").empty();
+        $(".exp-header").toggle(dates.length > 0);
         for (var i = 0; i < dates.length; i++) {
             var useDate = dates[i].end ? dates[i].end.date() : dates[i].start.date();
-            var displayDate = useDate.toDateString();
-            $(".exp-list").append(`<li><a class='exp-suggest-item' data-date='${useDate}'>"${dates[i].text}" - ${displayDate}</a></li>`);
+            var suggestion = $("<a>").addClass("exp-suggest-item")
+                .attr("data-date", useDate.toISOString())
+                .text('"' + dates[i].text + '" - ' + useDate.toDateString());
+            list.append($("<li>").append(suggestion));
         }
-    });
+    }
+
+    editor.on("instanceReady", updateExpirationSuggestions);
+    editor.on("change", updateExpirationSuggestions);
 
     var exp = $("#id_expiration_date");
 
