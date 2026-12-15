@@ -243,7 +243,10 @@ $(function() {
         },
         vroom: function () {
             $('svg').hide();
-            document.getElementById('busgame').contentDocument.location.reload(true);
+            const busGame = document.getElementById('busgame');
+            if (busGame && !busGame.src) {
+                busGame.src = busGame.dataset.src;
+            }
             setTimeout(() => {
                 $('iframe').show();
             }, 100);
