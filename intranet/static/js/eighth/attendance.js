@@ -31,12 +31,14 @@ $(function() {
 
     $("#attendance-file").on("change", async function() {
         const file = this.files[0];
+        if (!file) return;
 
         const text = await file.text();
 
         const ids = text.split(/[\r\n]+/)
             .map(row => row.trim())
-            .filter(row => row !== "");
+            .filter(row => row !== "")
+            .map(row => row.replace(/^"(\d+)"$/, "$1"));
 
         const rosterIds = $membersCheckboxes.get().map(checkbox => checkbox.name);
         if (!ids.length || ids.some(id => !rosterIds.includes(id))) {
