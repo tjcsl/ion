@@ -67,10 +67,10 @@ $(function() {
         width: "600px"
     });
 
-    editor.on("instanceReady", function () {
-        // TODO: Don't duplicate this function. Bad!
-        var text = editor.getData();
-        dates = chrono.parse(text)
+    function updateSuggestedDates() {
+        // Only parse the visible text, not tag attributes (e.g. base64 image data in src)
+        var text = new DOMParser().parseFromString(editor.getData(), "text/html").body.textContent;
+        var dates = chrono.parse(text)
             .sort(function (a, b) {
                 var aDate = a.end ? a.end.date() : a.start.date();
                 var bDate = b.end ? b.end.date() : b.start.date();
@@ -93,38 +93,16 @@ $(function() {
         for (var i = 0; i < dates.length; i++) {
             var useDate = dates[i].end ? dates[i].end.date() : dates[i].start.date();
             var displayDate = useDate.toDateString();
-            $(".exp-list").append(`<li><a class='exp-suggest-item' data-date='${useDate}'>"${dates[i].text}" - ${displayDate}</a></li>`);
+            var link = $("<a class='exp-suggest-item'></a>").attr("data-date", String(useDate)).text(`"${dates[i].text}" - ${displayDate}`);
+            $("<li></li>").append(link).appendTo(".exp-list");
         }
-    });
+    }
+
+    editor.on("instanceReady", updateSuggestedDates);
 
     editor.on("change", function () {
         // TODO: Optimize by only parsing on new spaces
-        var text = editor.getData();
-        dates = chrono.parse(text)
-            .sort(function (a, b) {
-                var aDate = a.end ? a.end.date() : a.start.date();
-                var bDate = b.end ? b.end.date() : b.start.date();
-                return bDate.getTime() - aDate.getTime();
-            })
-            .filter(function (val, ind, ary) {
-                if (ind) {
-                    var aDate = val.end ? val.end.date() : val.start.date();
-                    var bDate = ary[ind - 1].end ? ary[ind - 1].end.date() : ary[ind - 1].start.date();
-                    return !ind || aDate.getTime() != bDate.getTime();
-                } else {
-                    return true;
-                }
-            });
-        $(".exp-list").empty();
-        if (dates.length > 0)
-            $(".exp-header").css("display", "block");
-        else
-            $(".exp-header").css("display", "none");
-        for (var i = 0; i < dates.length; i++) {
-            var useDate = dates[i].end ? dates[i].end.date() : dates[i].start.date();
-            var displayDate = useDate.toDateString();
-            $(".exp-list").append(`<li><a class='exp-suggest-item' data-date='${useDate}'>"${dates[i].text}" - ${displayDate}</a></li>`);
-        }
+        updateSuggestedDates();
     });
 
     var exp = $("#id_expiration_date");
