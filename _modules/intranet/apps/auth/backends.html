@@ -1573,12 +1573,26 @@
 <span class="p">)</span>
 
 
+<span class="n">PAM_SYSTEM_ERROR_CODES</span> <span class="o">=</span> <span class="nb">frozenset</span><span class="p">(</span>
+    <span class="p">{</span>
+        <span class="n">pam</span><span class="o">.</span><span class="n">PAM_SERVICE_ERR</span><span class="p">,</span>
+        <span class="n">pam</span><span class="o">.</span><span class="n">PAM_SYSTEM_ERR</span><span class="p">,</span>
+        <span class="n">pam</span><span class="o">.</span><span class="n">PAM_AUTHINFO_UNAVAIL</span><span class="p">,</span>
+        <span class="n">pam</span><span class="o">.</span><span class="n">PAM_MAXTRIES</span><span class="p">,</span>
+        <span class="n">pam</span><span class="o">.</span><span class="n">PAM_ACCT_EXPIRED</span><span class="p">,</span>
+        <span class="n">pam</span><span class="o">.</span><span class="n">PAM_CRED_ERR</span><span class="p">,</span>
+    <span class="p">}</span>
+<span class="p">)</span>
+
+
 <div class="viewcode-block" id="PamAuthenticationResult">
 <a class="viewcode-back" href="../../../../reference/intranet.apps.auth.backends.PamAuthenticationResult.html#intranet.apps.auth.backends.PamAuthenticationResult">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">PamAuthenticationResult</span><span class="p">(</span><span class="n">enum</span><span class="o">.</span><span class="n">Enum</span><span class="p">):</span>
     <span class="n">FAILURE</span> <span class="o">=</span> <span class="mi">0</span>  <span class="c1"># Authentication failed</span>
     <span class="n">SUCCESS</span> <span class="o">=</span> <span class="mi">1</span>  <span class="c1"># Authentication succeeded</span>
-    <span class="n">EXPIRED</span> <span class="o">=</span> <span class="o">-</span><span class="mi">1</span>  <span class="c1"># Password expired; needs reset</span></div>
+    <span class="n">EXPIRED</span> <span class="o">=</span> <span class="o">-</span><span class="mi">1</span>  <span class="c1"># Password expired; needs reset</span>
+    <span class="n">LOCKED</span> <span class="o">=</span> <span class="o">-</span><span class="mi">2</span>  <span class="c1"># User locked out due to incorrect attempts</span>
+    <span class="n">SYSTEM_ERROR</span> <span class="o">=</span> <span class="o">-</span><span class="mi">3</span>  <span class="c1"># PAM reported an error</span></div>
 
 
 
@@ -1645,6 +1659,11 @@
         <span class="k">else</span><span class="p">:</span>
             <span class="n">logger</span><span class="o">.</span><span class="n">debug</span><span class="p">(</span><span class="s2">"PAM failed to authorize </span><span class="si">%s</span><span class="s2">"</span><span class="p">,</span> <span class="n">username</span><span class="p">)</span>
             <span class="n">result</span> <span class="o">=</span> <span class="n">PamAuthenticationResult</span><span class="o">.</span><span class="n">FAILURE</span>
+            <span class="k">if</span> <span class="n">pam_authenticator</span><span class="o">.</span><span class="n">code</span> <span class="o">==</span> <span class="n">pam</span><span class="o">.</span><span class="n">PAM_PERM_DENIED</span><span class="p">:</span>
+                <span class="n">result</span> <span class="o">=</span> <span class="n">PamAuthenticationResult</span><span class="o">.</span><span class="n">LOCKED</span>
+            <span class="k">elif</span> <span class="n">pam_authenticator</span><span class="o">.</span><span class="n">code</span> <span class="ow">in</span> <span class="n">PAM_SYSTEM_ERROR_CODES</span><span class="p">:</span>
+                <span class="n">result</span> <span class="o">=</span> <span class="n">PamAuthenticationResult</span><span class="o">.</span><span class="n">SYSTEM_ERROR</span>
+                <span class="n">logger</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="s2">"PAM error for </span><span class="si">%s</span><span class="s2">@</span><span class="si">%s</span><span class="s2">: code </span><span class="si">%s</span><span class="s2"> (</span><span class="si">%s</span><span class="s2">)"</span><span class="p">,</span> <span class="n">username</span><span class="p">,</span> <span class="n">realm</span><span class="p">,</span> <span class="n">pam_authenticator</span><span class="o">.</span><span class="n">code</span><span class="p">,</span> <span class="n">pam_authenticator</span><span class="o">.</span><span class="n">reason</span><span class="p">)</span>
             <span class="k">if</span> <span class="s2">"authentication token is no longer valid"</span> <span class="ow">in</span> <span class="n">pam_authenticator</span><span class="o">.</span><span class="n">reason</span><span class="o">.</span><span class="n">lower</span><span class="p">():</span>
                 <span class="n">result</span> <span class="o">=</span> <span class="n">PamAuthenticationResult</span><span class="o">.</span><span class="n">EXPIRED</span>
                 <span class="n">logger</span><span class="o">.</span><span class="n">debug</span><span class="p">(</span><span class="s2">"Password for </span><span class="si">%s</span><span class="s2">@</span><span class="si">%s</span><span class="s2"> expired, needs reset"</span><span class="p">,</span> <span class="n">username</span><span class="p">,</span> <span class="n">realm</span><span class="p">)</span>
@@ -1696,6 +1715,16 @@
         <span class="k">elif</span> <span class="n">result</span> <span class="o">==</span> <span class="n">PamAuthenticationResult</span><span class="o">.</span><span class="n">EXPIRED</span><span class="p">:</span>
             <span class="n">user</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">get_user_model</span><span class="p">()</span><span class="o">.</span><span class="n">objects</span><span class="o">.</span><span class="n">get_or_create</span><span class="p">(</span><span class="n">username</span><span class="o">=</span><span class="s2">"RESET_PASSWORD"</span><span class="p">,</span> <span class="n">user_type</span><span class="o">=</span><span class="s2">"service"</span><span class="p">,</span> <span class="nb">id</span><span class="o">=</span><span class="mi">999999</span><span class="p">)</span>
             <span class="k">return</span> <span class="n">user</span>
+        <span class="k">elif</span> <span class="n">result</span> <span class="o">==</span> <span class="n">PamAuthenticationResult</span><span class="o">.</span><span class="n">LOCKED</span><span class="p">:</span>
+            <span class="n">pam_authenticate_failures</span><span class="o">.</span><span class="n">inc</span><span class="p">()</span>
+            <span class="k">if</span> <span class="n">request</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">request</span><span class="o">.</span><span class="n">session</span><span class="p">[</span><span class="s2">"user_locked_out"</span><span class="p">]</span> <span class="o">=</span> <span class="mi">1</span>
+            <span class="k">return</span> <span class="kc">None</span>
+        <span class="k">elif</span> <span class="n">result</span> <span class="o">==</span> <span class="n">PamAuthenticationResult</span><span class="o">.</span><span class="n">SYSTEM_ERROR</span><span class="p">:</span>
+            <span class="n">pam_authenticate_failures</span><span class="o">.</span><span class="n">inc</span><span class="p">()</span>
+            <span class="k">if</span> <span class="n">request</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">request</span><span class="o">.</span><span class="n">session</span><span class="p">[</span><span class="s2">"pam_failure"</span><span class="p">]</span> <span class="o">=</span> <span class="mi">1</span>
+            <span class="k">return</span> <span class="kc">None</span>
         <span class="k">else</span><span class="p">:</span>
             <span class="n">pam_authenticate_failures</span><span class="o">.</span><span class="n">inc</span><span class="p">()</span>
             <span class="k">return</span> <span class="kc">None</span></div>
@@ -1806,7 +1835,7 @@
       
     </aside>
   </div>
-</div><script src="../../../../_static/documentation_options.js?v=a1991a18"></script>
+</div><script src="../../../../_static/documentation_options.js?v=ef63fe66"></script>
     <script src="../../../../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script src="../../../../_static/scripts/furo.js?v=46bd48cc"></script>

@@ -1732,6 +1732,7 @@
         <span class="p">}</span>
         <span class="n">schedule</span> <span class="o">=</span> <span class="n">schedule_context</span><span class="p">(</span><span class="n">request</span><span class="p">)</span>
         <span class="n">data</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">schedule</span><span class="p">)</span>
+
         <span class="k">if</span> <span class="n">added_context</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">data</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">added_context</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">render</span><span class="p">(</span><span class="n">request</span><span class="p">,</span> <span class="s2">"auth/login.html"</span><span class="p">,</span> <span class="n">data</span><span class="p">)</span></div>
@@ -1758,12 +1759,15 @@
         <span class="k">if</span> <span class="n">re</span><span class="o">.</span><span class="n">search</span><span class="p">(</span><span class="sa">r</span><span class="s2">"^(\d</span><span class="si">{4}</span><span class="s2">)?[a-zA-Z]+\d?$"</span><span class="p">,</span> <span class="n">username</span><span class="p">)</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">return</span> <span class="n">index_view</span><span class="p">(</span><span class="n">request</span><span class="p">,</span> <span class="n">added_context</span><span class="o">=</span><span class="p">{</span><span class="s2">"auth_message"</span><span class="p">:</span> <span class="s2">"Your username format is incorrect."</span><span class="p">})</span>
 
-        <span class="n">form</span> <span class="o">=</span> <span class="n">AuthenticateForm</span><span class="p">(</span><span class="n">data</span><span class="o">=</span><span class="n">request</span><span class="o">.</span><span class="n">POST</span><span class="p">)</span>
+        <span class="n">form</span> <span class="o">=</span> <span class="n">AuthenticateForm</span><span class="p">(</span><span class="n">request</span><span class="p">,</span> <span class="n">data</span><span class="o">=</span><span class="n">request</span><span class="o">.</span><span class="n">POST</span><span class="p">)</span>
 
         <span class="k">if</span> <span class="n">request</span><span class="o">.</span><span class="n">session</span><span class="o">.</span><span class="n">test_cookie_worked</span><span class="p">():</span>
             <span class="n">request</span><span class="o">.</span><span class="n">session</span><span class="o">.</span><span class="n">delete_test_cookie</span><span class="p">()</span>
         <span class="k">else</span><span class="p">:</span>
             <span class="n">logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span><span class="s2">"No cookie support detected! This could cause problems."</span><span class="p">)</span>
+
+        <span class="n">request</span><span class="o">.</span><span class="n">session</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"user_locked_out"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+        <span class="n">request</span><span class="o">.</span><span class="n">session</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"pam_failure"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
 
         <span class="k">if</span> <span class="n">form</span><span class="o">.</span><span class="n">is_valid</span><span class="p">():</span>
             <span class="n">reset_user</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">get_user_model</span><span class="p">()</span><span class="o">.</span><span class="n">objects</span><span class="o">.</span><span class="n">get_or_create</span><span class="p">(</span><span class="n">username</span><span class="o">=</span><span class="s2">"RESET_PASSWORD"</span><span class="p">,</span> <span class="n">user_type</span><span class="o">=</span><span class="s2">"service"</span><span class="p">,</span> <span class="nb">id</span><span class="o">=</span><span class="mi">999999</span><span class="p">)</span>
@@ -1835,6 +1839,25 @@
         <span class="k">else</span><span class="p">:</span>
             <span class="n">log_auth</span><span class="p">(</span><span class="n">request</span><span class="p">,</span> <span class="s2">"failed"</span><span class="p">)</span>
             <span class="n">logger</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="s2">"Login failed as </span><span class="si">%s</span><span class="s2">"</span><span class="p">,</span> <span class="n">request</span><span class="o">.</span><span class="n">POST</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"username"</span><span class="p">,</span> <span class="s2">"unknown"</span><span class="p">))</span>
+
+            <span class="k">if</span> <span class="n">request</span><span class="o">.</span><span class="n">session</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"user_locked_out"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
+                <span class="k">return</span> <span class="n">index_view</span><span class="p">(</span>
+                    <span class="n">request</span><span class="p">,</span>
+                    <span class="n">auth_form</span><span class="o">=</span><span class="n">form</span><span class="p">,</span>
+                    <span class="n">added_context</span><span class="o">=</span><span class="p">{</span>
+                        <span class="s2">"auth_message"</span><span class="p">:</span> <span class="s2">"Your account has been locked due to repeated failed sign-in attempts. Try again in a few hours. If this persists, email accounts@tjhsst.edu."</span>
+                    <span class="p">},</span>
+                <span class="p">)</span>
+
+            <span class="k">if</span> <span class="n">request</span><span class="o">.</span><span class="n">session</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"pam_failure"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
+                <span class="k">return</span> <span class="n">index_view</span><span class="p">(</span>
+                    <span class="n">request</span><span class="p">,</span>
+                    <span class="n">auth_form</span><span class="o">=</span><span class="n">form</span><span class="p">,</span>
+                    <span class="n">added_context</span><span class="o">=</span><span class="p">{</span>
+                        <span class="s2">"auth_message"</span><span class="p">:</span> <span class="s2">"An internal server error has occurred. Check status.tjhsst.edu for ongoing errors and try again in a few minutes. If this persists, email accounts@tjhsst.edu."</span>
+                    <span class="p">},</span>
+                <span class="p">)</span>
+
             <span class="k">return</span> <span class="n">index_view</span><span class="p">(</span><span class="n">request</span><span class="p">,</span> <span class="n">auth_form</span><span class="o">=</span><span class="n">form</span><span class="p">)</span></div>
 
 
@@ -1952,7 +1975,7 @@
       
     </aside>
   </div>
-</div><script src="../../../../_static/documentation_options.js?v=a1991a18"></script>
+</div><script src="../../../../_static/documentation_options.js?v=ef63fe66"></script>
     <script src="../../../../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script src="../../../../_static/scripts/furo.js?v=46bd48cc"></script>
