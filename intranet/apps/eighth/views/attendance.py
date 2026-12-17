@@ -1,6 +1,7 @@
 import csv
 import io
 import logging
+from datetime import date, datetime, time, timedelta
 from html import escape
 
 from cacheops import invalidate_obj
@@ -9,6 +10,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
+from django.db import transaction
 from django.db.models import Q
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
@@ -25,6 +27,7 @@ from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, 
 from ....utils.date import get_date_range_this_year
 from ...auth.decorators import attendance_taker_required, deny_restricted, eighth_admin_required
 from ...dashboard.views import gen_sponsor_schedule
+from ...schedule.models import Block, Day
 from ...schedule.views import decode_date
 from ..forms.admin.activities import ActivitySelectionForm
 from ..forms.admin.blocks import BlockSelectionForm
@@ -283,9 +286,12 @@ def take_attendance_view(request, scheduled_activity_id):
             url_name = "eighth_take_attendance"
 
         if "clear_attendance_bit" in request.POST:
-            scheduled_activity.attendance_taken = False
-            scheduled_activity.save()
-            invalidate_obj(scheduled_activity)
+            with transaction.atomic():
+                EighthScheduledActivity.objects.select_for_update().get(pk=scheduled_activity.id)
+                EighthSignup.objects.filter(scheduled_activity=scheduled_activity).invalidated_update(attendance_marked=False)
+                scheduled_activity.attendance_taken = False
+                scheduled_activity.save(update_fields=["attendance_taken"])
+                invalidate_obj(scheduled_activity)
 
             messages.success(request, f"Attendance bit cleared for {scheduled_activity}")
 
@@ -304,10 +310,21 @@ def take_attendance_view(request, scheduled_activity_id):
                 status=403,
             )
 
+        if "att_code_mode" in request.POST:
+            mode = request.POST["att_code_mode"]
+            if mode not in {str(value) for value, _ in scheduled_activity.mode_choices}:
+                return http.HttpResponseBadRequest("Invalid attendance mode.")
+            if scheduled_activity.block.attendance_locked() and not request.user.is_eighth_admin:
+                return http.HttpResponseForbidden("Attendance is locked.")
+            scheduled_activity.code_mode = int(mode)
+            scheduled_activity.save(update_fields=["code_mode"])
+            return redirect(url_name, scheduled_activity.id)
+
         if not scheduled_activity.block.locked and request.user.is_eighth_admin:
             messages.success(request, "Note: Taking attendance on an unlocked block.")
 
-        present_user_ids = list(request.POST.keys())
+        initially_present_ids = [int(value) for value in request.POST.getlist("initially_present") if value.isascii() and value.isdecimal()]
+        present_user_ids = [key for key in request.POST if key not in {"initially_present", "csrfmiddlewaretoken", "attendance"}]
 
         if request.FILES.get("attendance"):
             try:
@@ -334,34 +351,28 @@ def take_attendance_view(request, scheduled_activity_id):
             except (csv.Error, ValueError, KeyError, IndexError):
                 messages.error(request, "Could not interpret file. Did you upload a Google Meet attendance report without modification?")
 
-        csrf = "csrfmiddlewaretoken"
-        if csrf in present_user_ids:
-            present_user_ids.remove(csrf)
+        with transaction.atomic():
+            EighthScheduledActivity.objects.select_for_update().get(pk=scheduled_activity.id)
+            absent_signups = EighthSignup.objects.filter(scheduled_activity=scheduled_activity).exclude(user__in=present_user_ids)
+            # Only an initially checked box can explicitly undo a recorded check-in.
+            absent_signups = absent_signups.exclude(Q(attendance_marked=True, was_absent=False) & ~Q(user_id__in=initially_present_ids))
+            absent_signups.invalidated_update(was_absent=True)
 
-        if "attendance" in present_user_ids:
-            present_user_ids.remove("attendance")
+            present_signups = EighthSignup.objects.filter(scheduled_activity=scheduled_activity, user__in=present_user_ids)
+            present_signups.update(was_absent=False, attendance_marked=True)
 
-        absent_signups = EighthSignup.objects.filter(scheduled_activity=scheduled_activity).exclude(user__in=present_user_ids)
-        absent_signups.update(was_absent=True)
+            for s in present_signups:
+                invalidate_obj(s)
 
-        for s in absent_signups:
-            invalidate_obj(s)
+            passes = EighthSignup.objects.filter(scheduled_activity=scheduled_activity, after_deadline=True, pass_accepted=False)
+            passes.update(was_absent=True)
 
-        present_signups = EighthSignup.objects.filter(scheduled_activity=scheduled_activity, user__in=present_user_ids)
-        present_signups.update(was_absent=False)
+            for s in passes:
+                invalidate_obj(s)
 
-        for s in present_signups:
-            invalidate_obj(s)
-
-        passes = EighthSignup.objects.filter(scheduled_activity=scheduled_activity, after_deadline=True, pass_accepted=False)
-        passes.update(was_absent=True)
-
-        for s in passes:
-            invalidate_obj(s)
-
-        scheduled_activity.attendance_taken = True
-        scheduled_activity.save()
-        invalidate_obj(scheduled_activity)
+            scheduled_activity.attendance_taken = True
+            scheduled_activity.save(update_fields=["attendance_taken"])
+            invalidate_obj(scheduled_activity)
 
         messages.success(request, "Attendance updated.")
 
@@ -406,6 +417,7 @@ def take_attendance_view(request, scheduled_activity_id):
 
         members.sort(key=lambda m: m["name"])
 
+        auto_window = attendance_window(scheduled_activity.block) if edit_perm else None
         context = {
             "scheduled_activity": scheduled_activity,
             "passes": passes,
@@ -416,6 +428,8 @@ def take_attendance_view(request, scheduled_activity_id):
             "show_checkboxes": (scheduled_activity.block.locked or request.user.is_eighth_admin),
             "show_icons": (scheduled_activity.block.locked and scheduled_activity.block.attendance_locked() and not request.user.is_eighth_admin),
             "bbcu_script": settings.BBCU_SCRIPT,
+            "qr_url": request.build_absolute_uri(reverse("student_attendance", args=[scheduled_activity.id, scheduled_activity.attendance_code])),
+            "auto_window": auto_window,
         }
 
         if request.user.is_eighth_admin:
@@ -527,7 +541,9 @@ def accept_all_passes_view(request, scheduled_activity_id):
     if not can_accept:
         return render(request, "error/403.html", {"reason": "You do not have permission to take accept these passes."}, status=403)
 
-    EighthSignup.objects.filter(after_deadline=True, scheduled_activity=scheduled_activity).update(pass_accepted=True, was_absent=False)
+    EighthSignup.objects.filter(after_deadline=True, scheduled_activity=scheduled_activity).update(
+        pass_accepted=True, was_absent=False, attendance_marked=True
+    )
     invalidate_obj(scheduled_activity)
 
     if "admin" in request.path:
@@ -757,3 +773,87 @@ def email_students_view(request, scheduled_activity_id):
     context = {"scheduled_activity": scheduled_activity}
 
     return render(request, "eighth/email_students.html", context)
+
+
+@login_required
+@deny_restricted
+@transaction.atomic
+def student_attendance_view(request, sch_act_id, code=None):
+    activities = EighthScheduledActivity.objects.select_related("block", "activity")
+    if request.method == "POST":
+        activities = activities.select_for_update(of=("self",))
+    activity = get_object_or_404(activities, pk=sch_act_id)
+    signups = EighthSignup.objects.filter(user=request.user, scheduled_activity=activity)
+    if request.method == "POST":
+        signups = signups.select_for_update()
+    signup = signups.first()
+    if signup is None:
+        message = "You are not signed up for this activity."
+    elif signup.attendance_marked and not signup.was_absent:
+        message = "Attendance marked."
+    else:
+        message = check_attendance_open(activity)
+        if message is None and request.method == "POST":
+            submitted_code = request.POST.get("code", "").strip().upper()
+            if submitted_code == activity.attendance_code:
+                if not activity.attendance_taken:
+                    unmarked = EighthSignup.objects.filter(scheduled_activity=activity, attendance_marked=False, was_absent=False)
+                    unmarked.exclude(pk=signup.pk).exclude(after_deadline=True, pass_accepted=True).invalidated_update(was_absent=True)
+                if signup.after_deadline:
+                    signup.accept_pass()
+                else:
+                    signup.was_absent = False
+                    signup.attendance_marked = True
+                    signup.save(update_fields=["was_absent", "attendance_marked"])
+                if not activity.attendance_taken:
+                    activity.attendance_taken = True
+                    activity.save(update_fields=["attendance_taken"])
+                return redirect("student_attendance", activity.pk)
+            code = None
+
+        return render(
+            request,
+            "eighth/student_submit_attendance.html",
+            {
+                "activity": activity,
+                "message": message or ("Invalid attendance code." if request.method == "POST" else None),
+                "show_form": message is None,
+                "code": code,
+            },
+        )
+
+    return render(request, "eighth/student_submit_attendance.html", {"activity": activity, "message": message})
+
+
+def attendance_window(block):
+    day_type_id = Day.objects.filter(date=block.date).values_list("day_type_id", flat=True).first()
+    if day_type_id is None:
+        return None
+    day_block = Block.objects.filter(daytype=day_type_id, name=f"8{block.block_letter}").select_related("start", "end").first()
+    if day_block is None:
+        return None
+
+    day = date.min + timedelta(days=1)
+    buffer = timedelta(minutes=settings.ATTENDANCE_CODE_BUFFER)
+    start = datetime.combine(day, time(day_block.start.hour, day_block.start.minute)) - buffer
+    end = datetime.combine(day, time(day_block.end.hour, day_block.end.minute)) + buffer
+    return max(start, datetime.combine(day, time.min)).time(), min(end, datetime.combine(day, time.max)).time()
+
+
+def check_attendance_open(activity, *, windows=None):
+    block = activity.block
+    if activity.cancelled or block.attendance_locked() or activity.code_mode == 2:
+        return "Attendance is closed."
+    if activity.code_mode == 1:
+        return None
+    now = timezone.localtime()
+    if now.date() == block.date:
+        if windows is None:
+            window = attendance_window(block)
+        else:
+            if block.pk not in windows:
+                windows[block.pk] = attendance_window(block)
+            window = windows[block.pk]
+        if window and window[0] <= now.time() <= window[1]:
+            return None
+    return "Enter your attendance code during this activity."
