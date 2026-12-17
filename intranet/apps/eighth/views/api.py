@@ -37,6 +37,12 @@ class EighthActivityList(generics.ListAPIView):
     serializer_class = EighthActivityListSerializer
     permission_classes = (IsAuthenticatedOrClientCredentials, OAuthTokenHasReadWriteScope)
 
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if not getattr(self.request.user, "is_eighth_admin", False):
+            queryset = queryset.exclude(administrative=True)
+        return queryset
+
 
 class EighthActivityDetail(generics.RetrieveAPIView):
     """API endpoint that shows details of an eighth activity."""

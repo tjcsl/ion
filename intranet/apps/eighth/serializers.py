@@ -204,7 +204,8 @@ class EighthBlockDetailSerializer(serializers.Serializer):
 
     @transaction.atomic
     def fetch_activity_list_with_metadata(self, block):
-        user = self.context.get("user", self.context["request"].user)
+        requesting_user = self.context["request"].user
+        user = self.context.get("user", requesting_user)
 
         if user:
             favorited_activities = set(user.favorited_activity_set.values_list("id", flat=True))
@@ -230,6 +231,8 @@ class EighthBlockDetailSerializer(serializers.Serializer):
             .select_related("activity")
             .order_by("activity__administrative", "administrative", "activity__name")
         )
+        if not getattr(requesting_user, "is_eighth_admin", False):
+            scheduled_activities = scheduled_activities.exclude(activity__administrative=True).exclude(administrative=True)
 
         for scheduled_activity in scheduled_activities:
             # Avoid re-fetching scheduled_activity.
@@ -243,8 +246,7 @@ class EighthBlockDetailSerializer(serializers.Serializer):
         # Find the number of students signed up for every activity
         # in this block
         activities_with_signups = (
-            EighthSignup.objects.filter(scheduled_activity__block=block)
-            .exclude(scheduled_activity__activity__deleted=True)
+            EighthSignup.objects.filter(scheduled_activity__in=scheduled_activities)
             .values_list("scheduled_activity__activity_id")
             .annotate(user_count=Count("scheduled_activity"))
         )
