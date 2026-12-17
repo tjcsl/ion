@@ -163,6 +163,7 @@ def index_view(request, auth_form=None, force_login=False, added_context=None, h
         }
         schedule = schedule_context(request)
         data.update(schedule)
+
         if added_context is not None:
             data.update(added_context)
         return render(request, "auth/login.html", data)
@@ -184,12 +185,15 @@ class LoginView(View):
         if re.search(r"^(\d{4})?[a-zA-Z]+\d?$", username) is None:
             return index_view(request, added_context={"auth_message": "Your username format is incorrect."})
 
-        form = AuthenticateForm(data=request.POST)
+        form = AuthenticateForm(request, data=request.POST)
 
         if request.session.test_cookie_worked():
             request.session.delete_test_cookie()
         else:
             logger.warning("No cookie support detected! This could cause problems.")
+
+        request.session.pop("user_locked_out", None)
+        request.session.pop("pam_failure", None)
 
         if form.is_valid():
             reset_user, _ = get_user_model().objects.get_or_create(username="RESET_PASSWORD", user_type="service", id=999999)
@@ -261,6 +265,25 @@ class LoginView(View):
         else:
             log_auth(request, "failed")
             logger.info("Login failed as %s", request.POST.get("username", "unknown"))
+
+            if request.session.pop("user_locked_out", None) == 1:
+                return index_view(
+                    request,
+                    auth_form=form,
+                    added_context={
+                        "auth_message": "Your account has been locked due to repeated failed sign-in attempts. Try again in a few hours. If this persists, email accounts@tjhsst.edu."
+                    },
+                )
+
+            if request.session.pop("pam_failure", None) == 1:
+                return index_view(
+                    request,
+                    auth_form=form,
+                    added_context={
+                        "auth_message": "An internal server error has occurred. Check status.tjhsst.edu for ongoing errors and try again in a few minutes. If this persists, email accounts@tjhsst.edu."
+                    },
+                )
+
             return index_view(request, auth_form=form)
 
     @method_decorator(sensitive_post_parameters("password"))
