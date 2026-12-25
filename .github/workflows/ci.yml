@@ -6,6 +6,10 @@
         "push",
         "pull_request"
     ],
+    "concurrency": {
+        "group": "ci-${{ github.event.pull_request.number || github.run_id }}",
+        "cancel-in-progress": true
+    },
     "defaults": {
         "run": {
             "shell": "bash"
@@ -28,7 +32,7 @@
             "steps": [
                 {
                     "name": "Set up repo",
-                    "uses": "actions/checkout@v2"
+                    "uses": "actions/checkout@v4"
                 },
                 {
                     "name": "Set up Python ${{ matrix.python-version }}",
@@ -38,20 +42,8 @@
                     }
                 },
                 {
-                    "name": "Set up pip cache",
-                    "uses": "actions/cache@v4",
-                    "with": {
-                        "path": "~/.cache/pip",
-                        "key": "pip-${{ matrix.python-version }}"
-                    }
-                },
-                {
-                    "name": "Set up packages",
-                    "run": "set -e\n\nsudo apt-get update\nsudo apt-get install -y libfreetype6-dev\n\npip install -U pip setuptools wheel\npip install -U \\\n  pre-commit coveralls pyyaml\npip install -U -r requirements.txt\n\necho \"PATH=$PATH\" >> $GITHUB_ENV\n"
-                },
-                {
-                    "name": "Copy secret.py",
-                    "run": "cp intranet/settings/ci_secret.py intranet/settings/secret.py"
+                    "name": "Set up pre-commit",
+                    "run": "pip install pre-commit"
                 },
                 {
                     "name": "Run pre-commit",
@@ -74,7 +66,8 @@
                     "name": "Set up repo (fetching all commits)",
                     "uses": "actions/checkout@v4",
                     "with": {
-                        "fetch-depth": 0
+                        "fetch-depth": 0,
+                        "filter": "blob:none"
                     }
                 },
                 {
@@ -85,16 +78,17 @@
                     }
                 },
                 {
-                    "name": "Set up pip cache",
+                    "name": "Set up uv cache",
                     "uses": "actions/cache@v4",
                     "with": {
-                        "path": "~/.cache/pip",
-                        "key": "pip-${{ matrix.python-version }}"
+                        "path": "~/.cache/uv",
+                        "key": "uv-${{ runner.os }}-${{ matrix.python-version }}-${{ hashFiles('requirements.txt') }}",
+                        "restore-keys": "uv-${{ runner.os }}-${{ matrix.python-version }}-"
                     }
                 },
                 {
                     "name": "Set up packages",
-                    "run": "set -e\n\nsudo apt-get update\nsudo apt-get install -y libfreetype6-dev\n\npip install -U pip setuptools wheel\npip install -U \\\n  pre-commit coveralls pyyaml\npip install -U -r requirements.txt\n\necho \"PATH=$PATH\" >> $GITHUB_ENV\n"
+                    "run": "set -e\n\nsudo apt-get update\nsudo apt-get install -y libfreetype6-dev\n\n# reportlab 3.6.13 doesn't compile as C23, the default since GCC 15\nexport CFLAGS=\"-std=gnu17\"\n\npip install uv\nuv pip install --system -U setuptools wheel\nuv pip install --system -U \\\n  pre-commit coveralls pyyaml\nuv pip install --system -U -r requirements.txt\n# Only cache wheels we had to build; the rest are faster to download\nuv cache prune --ci\n\necho \"PATH=$PATH\" >> $GITHUB_ENV\n"
                 },
                 {
                     "name": "Copy secret.py",
@@ -120,7 +114,7 @@
                 },
                 {
                     "name": "Install docs dependencies",
-                    "run": "# sphinxcontrib_django imports our django project, so we need the deps\npip install -U -r requirements.txt\ncd docs\npip install -U -r requirements.txt\n"
+                    "run": "# sphinxcontrib_django imports our django project, so we need the deps\nuv pip install --system -U -r requirements.txt\ncd docs\nuv pip install --system -U -r requirements.txt\n"
                 },
                 {
                     "name": "Check docs build up to date",
@@ -128,7 +122,10 @@
                 },
                 {
                     "name": "Build docs",
-                    "run": "cd docs\nmake html\n"
+                    "run": "cd docs\nif [ \"$PUBLISH_DOCS\" = \"true\" ]; then\n  make html\nelse\n  # furo rebuilds the whole navigation tree for every page, which is\n  # most of the build time. Every page is still read and rendered.\n  make html SPHINXOPTS=\"-j auto -D html_theme=basic\"\nfi\n",
+                    "env": {
+                        "PUBLISH_DOCS": "${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository_owner == 'tjcsl' }}"
+                    }
                 },
                 {
                     "name": "Push docs",
@@ -142,6 +139,9 @@
         },
         "tests": {
             "runs-on": "ubuntu-latest",
+            "env": {
+                "COVERAGE_CONCURRENCY": "multiprocessing"
+            },
             "strategy": {
                 "matrix": {
                     "python-version": [
@@ -167,24 +167,12 @@
                         "6379:6379"
                     ],
                     "options": "--entrypoint redis-server"
-                },
-                "postgres": {
-                    "image": "postgres:latest",
-                    "env": {
-                        "POSTGRES_USER": "postgres",
-                        "POSTGRES_PASSWORD": "postgres",
-                        "POSTGRES_DB": "postgres"
-                    },
-                    "ports": [
-                        "5432:5432"
-                    ],
-                    "options": "--health-cmd pg_isready --health-interval 6s --health-timeout 5s --health-retries 9"
                 }
             },
             "steps": [
                 {
                     "name": "Set up repo",
-                    "uses": "actions/checkout@v2"
+                    "uses": "actions/checkout@v4"
                 },
                 {
                     "name": "Set up Python ${{ matrix.python-version }}",
@@ -194,16 +182,17 @@
                     }
                 },
                 {
-                    "name": "Set up pip cache",
+                    "name": "Set up uv cache",
                     "uses": "actions/cache@v4",
                     "with": {
-                        "path": "~/.cache/pip",
-                        "key": "pip-${{ matrix.python-version }}"
+                        "path": "~/.cache/uv",
+                        "key": "uv-${{ runner.os }}-${{ matrix.python-version }}-${{ hashFiles('requirements.txt') }}",
+                        "restore-keys": "uv-${{ runner.os }}-${{ matrix.python-version }}-"
                     }
                 },
                 {
                     "name": "Set up packages",
-                    "run": "set -e\n\nsudo apt-get update\nsudo apt-get install -y libfreetype6-dev\n\npip install -U pip setuptools wheel\npip install -U \\\n  pre-commit coveralls pyyaml\npip install -U -r requirements.txt\n\necho \"PATH=$PATH\" >> $GITHUB_ENV\n"
+                    "run": "set -e\n\nsudo apt-get update\nsudo apt-get install -y libfreetype6-dev\n\n# reportlab 3.6.13 doesn't compile as C23, the default since GCC 15\nexport CFLAGS=\"-std=gnu17\"\n\npip install uv\nuv pip install --system -U setuptools wheel\nuv pip install --system -U \\\n  pre-commit coveralls pyyaml\nuv pip install --system -U -r requirements.txt\n# Only cache wheels we had to build; the rest are faster to download\nuv cache prune --ci\n\necho \"PATH=$PATH\" >> $GITHUB_ENV\n"
                 },
                 {
                     "name": "Copy secret.py",
@@ -221,38 +210,20 @@
                     "run": "set -e\nnpm install sass\necho \"PATH=${{ github.workspace }}/node_modules/.bin:$PATH\" >> $GITHUB_ENV\n"
                 },
                 {
-                    "name": "Set and create PGPASSFILE",
-                    "run": "set -e\nPGPASSFILE=${{ runner.temp }}/.pgpass\necho \"PGPASSFILE=$PGPASSFILE\" >> $GITHUB_ENV\necho 127.0.0.1:5432:postgres:postgres:postgres >$PGPASSFILE\nchmod 600 $PGPASSFILE\n"
-                },
-                {
-                    "name": "Create database",
-                    "run": "psql -U postgres -h 127.0.0.1 -c 'create database ion'"
-                },
-                {
                     "name": "install Kerberos",
                     "run": "sudo apt update\nsudo apt install -y krb5-user\n"
                 },
                 {
-                    "name": "Run tests (Fork)",
-                    "if": "github.repository_owner != 'tjcsl'",
-                    "run": "coverage run -a ./manage.py test --noinput --parallel 4"
-                },
-                {
-                    "name": "Run tests (PR/Push)",
-                    "if": "github.repository_owner == 'tjcsl'",
-                    "run": "coverage run -a ./manage.py test --noinput"
-                },
-                {
-                    "name": "Check for unmigrated changes",
-                    "run": "coverage run -a ./manage.py makemigrations --noinput --check"
-                },
-                {
-                    "name": "Migrate database",
-                    "run": "coverage run -a ./manage.py migrate"
+                    "name": "Run tests",
+                    "run": "coverage run ./manage.py test --noinput --parallel 4"
                 },
                 {
                     "name": "Collect static files",
-                    "run": "coverage run -a ./manage.py collectstatic --noinput -v 0"
+                    "run": "coverage run ./manage.py collectstatic --noinput -v 0"
+                },
+                {
+                    "name": "Combine coverage",
+                    "run": "coverage combine"
                 },
                 {
                     "name": "Report coverage to Coveralls",
@@ -277,14 +248,99 @@
                 }
             ]
         },
+        "migrations": {
+            "runs-on": "ubuntu-latest",
+            "strategy": {
+                "matrix": {
+                    "python-version": [
+                        3.13
+                    ]
+                },
+                "fail-fast": false
+            },
+            "services": {
+                "redis": {
+                    "image": "redis:latest",
+                    "ports": [
+                        "6379:6379"
+                    ],
+                    "options": "--entrypoint redis-server"
+                },
+                "postgres": {
+                    "image": "postgres:latest",
+                    "env": {
+                        "POSTGRES_USER": "postgres",
+                        "POSTGRES_PASSWORD": "postgres",
+                        "POSTGRES_DB": "postgres"
+                    },
+                    "ports": [
+                        "5432:5432"
+                    ],
+                    "options": "--health-cmd pg_isready --health-interval 6s --health-timeout 5s --health-retries 9"
+                }
+            },
+            "steps": [
+                {
+                    "name": "Set up repo",
+                    "uses": "actions/checkout@v4"
+                },
+                {
+                    "name": "Set up Python ${{ matrix.python-version }}",
+                    "uses": "actions/setup-python@v5",
+                    "with": {
+                        "python-version": "${{ matrix.python-version }}"
+                    }
+                },
+                {
+                    "name": "Set up uv cache",
+                    "uses": "actions/cache@v4",
+                    "with": {
+                        "path": "~/.cache/uv",
+                        "key": "uv-${{ runner.os }}-${{ matrix.python-version }}-${{ hashFiles('requirements.txt') }}",
+                        "restore-keys": "uv-${{ runner.os }}-${{ matrix.python-version }}-"
+                    }
+                },
+                {
+                    "name": "Set up packages",
+                    "run": "set -e\n\nsudo apt-get update\nsudo apt-get install -y libfreetype6-dev\n\n# reportlab 3.6.13 doesn't compile as C23, the default since GCC 15\nexport CFLAGS=\"-std=gnu17\"\n\npip install uv\nuv pip install --system -U setuptools wheel\nuv pip install --system -U \\\n  pre-commit coveralls pyyaml\nuv pip install --system -U -r requirements.txt\n# Only cache wheels we had to build; the rest are faster to download\nuv cache prune --ci\n\necho \"PATH=$PATH\" >> $GITHUB_ENV\n"
+                },
+                {
+                    "name": "Copy secret.py",
+                    "run": "cp intranet/settings/ci_secret.py intranet/settings/secret.py"
+                },
+                {
+                    "name": "Set and create PGPASSFILE",
+                    "run": "set -e\nPGPASSFILE=${{ runner.temp }}/.pgpass\necho \"PGPASSFILE=$PGPASSFILE\" >> $GITHUB_ENV\necho 127.0.0.1:5432:postgres:postgres:postgres >$PGPASSFILE\nchmod 600 $PGPASSFILE\n"
+                },
+                {
+                    "name": "Create database",
+                    "run": "psql -U postgres -h 127.0.0.1 -c 'create database ion'"
+                },
+                {
+                    "name": "Check for unmigrated changes",
+                    "run": "./manage.py makemigrations --noinput --check"
+                },
+                {
+                    "name": "Migrate database",
+                    "run": "./manage.py migrate"
+                }
+            ]
+        },
         "finish_success": {
             "needs": [
                 "linting",
                 "build",
-                "tests"
+                "tests",
+                "migrations"
             ],
+            "if": "always()",
             "runs-on": "ubuntu-latest",
             "steps": [
+                {
+                    "name": "Check that all jobs succeeded",
+                    "if": "contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')",
+                    "run": "exit 1"
+                },
                 {
                     "name": "Tell Coveralls that parallel jobs have finished",
                     "uses": "coverallsapp/github-action@master",
