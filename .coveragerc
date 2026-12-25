@@ -1,6 +1,9 @@
 [run]
 branch = True
 source = intranet
+# CI sets this to "multiprocessing" to measure parallel test workers
+concurrency = ${COVERAGE_CONCURRENCY-thread}
+sigterm = True
 omit =
     */migrations/*
     */apps.py
