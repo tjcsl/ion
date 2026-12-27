@@ -1,8 +1,8 @@
 """Build the statistics stored in :class:`~intranet.apps.wrapped.models.WrappedSnapshot`.
 
-Everything is computed for all users at once, with a fixed number of queries, so that building a
-whole school year does not get slower per student. Only plain columns are loaded, never model
-instances. The queries use ``nocache()`` because the numbers must come from the database.
+Everything is computed for all users at once, so the number of queries does not depend on the number of
+users. The large tables are streamed, and only the needed columns are loaded. The queries use ``nocache()``
+because the numbers must come from the database.
 """
 
 import datetime
@@ -145,10 +145,12 @@ def load_scheduled_activities(year: SchoolYear) -> dict[int, ScheduledActivityIn
     # Different sponsors can share a last name, which is all that EighthSponsor.name normally shows.
     sponsor = ("eighthsponsor__last_name", "eighthsponsor__first_name")
 
-    rooms = group_values(EighthScheduledActivity.rooms.through.objects.filter(**in_year).values_list("eighthscheduledactivity_id", *room))
-    sponsors = group_values(EighthScheduledActivity.sponsors.through.objects.filter(**in_year).values_list("eighthscheduledactivity_id", *sponsor))
-    default_rooms = group_values(EighthActivity.rooms.through.objects.values_list("eighthactivity_id", *room))
-    default_sponsors = group_values(EighthActivity.sponsors.through.objects.values_list("eighthactivity_id", *sponsor))
+    rooms = group_values(EighthScheduledActivity.rooms.through.objects.nocache().filter(**in_year).values_list("eighthscheduledactivity_id", *room))
+    sponsors = group_values(
+        EighthScheduledActivity.sponsors.through.objects.nocache().filter(**in_year).values_list("eighthscheduledactivity_id", *sponsor)
+    )
+    default_rooms = group_values(EighthActivity.rooms.through.objects.nocache().values_list("eighthactivity_id", *room))
+    default_sponsors = group_values(EighthActivity.sponsors.through.objects.nocache().values_list("eighthactivity_id", *sponsor))
 
     rows = (
         EighthScheduledActivity.objects.nocache()
@@ -178,6 +180,7 @@ def load_signup_times(signups: QuerySet) -> dict[int, datetime.datetime]:
     current = dict(signups.values_list("id", "scheduled_activity_id"))
     history = (
         EighthSignup.history.filter(id__in=signups.values("id"))
+        .nocache()
         .order_by("id", "history_date", "history_id")
         .values_list("id", "scheduled_activity_id", "history_date")
     )

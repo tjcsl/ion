@@ -563,6 +563,24 @@ class BuildWrappedSnapshotsTest(WrappedDataTestCase):
         self.assertEqual(1, WrappedSnapshot.objects.get(user=self.alice, school_year="2026-2027").data["eighth"]["total_signups"])
         self.assertEqual(2, WrappedSnapshot.objects.filter(user=self.alice).count())
 
+    def test_query_count(self):
+        def count_queries():
+            with CaptureQueriesContext(connection) as queries:
+                self.build()
+            return len(queries)
+
+        before = count_queries()
+        scheduled = list(EighthScheduledActivity.objects.all())
+        for i in range(20):
+            user = self.make_user(f"2026user{i}")
+            for scheduled_activity in scheduled:
+                self.sign_up(user, scheduled_activity, own_signup=True, was_absent=True)
+            self.visit(user)
+
+        # More users, signups, and requests do not need more queries, as long as they fit in the same batch.
+        self.assertEqual(before, count_queries())
+        self.assertEqual(23, WrappedSnapshot.objects.count())
+
     def test_errors(self):
         self.make_user("2026nosignups")
         for options in (
