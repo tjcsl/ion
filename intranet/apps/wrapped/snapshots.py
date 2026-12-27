@@ -9,17 +9,44 @@ import datetime
 import re
 import statistics
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 
-from django.db.models import QuerySet
+from django.db.models import Count, QuerySet
+from django.db.models.functions import ExtractHour, Left, TruncDate
 from django.utils import timezone
 
 from ...utils.deletion import HISTORICAL_USER_ID
 from ..eighth.models import EighthActivity, EighthScheduledActivity, EighthSignup, EighthSponsor
+from ..logs.models import Request
 
 TOP_COUNT = 5
 LAST_MINUTE_WINDOW = datetime.timedelta(minutes=10)
+
+DASHBOARD = "dashboard"
+#: The first path segments that are counted as page areas, in addition to the dashboard at "/"
+PAGE_AREAS = frozenset(
+    (
+        "announcements",
+        "bus",
+        "courses",
+        "eighth",
+        "enrichment",
+        "events",
+        "files",
+        "groups",
+        "lostfound",
+        "polls",
+        "preferences",
+        "printing",
+        "profile",
+        "schedule",
+        "search",
+        "seniors",
+    )
+)
+#: How much of a path is needed to tell its area: the slash, the longest name, and the character after it
+AREA_PREFIX_LENGTH = max(map(len, PAGE_AREAS)) + 2
 
 
 @dataclass(frozen=True)
@@ -43,6 +70,12 @@ class SchoolYear:
     def dates(self) -> tuple[datetime.date, datetime.date]:
         """The first and the last day of the year."""
         return datetime.date(self.first_year, 8, 1), datetime.date(self.first_year + 1, 7, 31)
+
+    @property
+    def times(self) -> tuple[datetime.datetime, datetime.datetime]:
+        """The start of the year and the start of the next one, in Ion's timezone."""
+        start, end = (datetime.datetime(year, 8, 1, tzinfo=timezone.get_default_timezone()) for year in (self.first_year, self.first_year + 1))
+        return start, end
 
 
 @dataclass
@@ -70,6 +103,15 @@ class EighthTally:
     sponsors: Counter = field(default_factory=Counter)
     #: How long before the deadline the user made each of their own on-time signups
     lead_times: list[datetime.timedelta] = field(default_factory=list)
+
+
+@dataclass
+class UsageTally:
+    """Running request totals for one user."""
+
+    days: Counter = field(default_factory=Counter)
+    hours: Counter = field(default_factory=Counter)
+    areas: Counter = field(default_factory=Counter)
 
 
 def top_counts(counts: Counter, names: Mapping | None = None) -> list[dict]:
@@ -223,4 +265,69 @@ def build_eighth_stats(year: SchoolYear) -> dict[int, dict]:
             "private": {"absences": tally.absences},
         }
         for user_id, tally in tallies.items()
+    }
+
+
+def page_area(path: str) -> str | None:
+    """Return the area that a path belongs to, or None if it is not a known one.
+
+    Args:
+        path: The path, which may have a query string and may be cut off after ``AREA_PREFIX_LENGTH`` characters.
+    """
+    path = path.partition("?")[0]
+    if path == "/":
+        return DASHBOARD
+    segment = path[1:].partition("/")[0]
+    return segment if segment in PAGE_AREAS else None
+
+
+def build_usage_stats(year: SchoolYear, user_ids: Collection[int]) -> dict[int, dict]:
+    """Return the statistics about the given users' visits to Ion in the given year, by user ID.
+
+    The request log can be huge and its ``request`` column is sensitive, so the database does the counting and
+    only sends back totals. Users without any requests are included.
+    """
+    start, end = year.times
+    local = {"tzinfo": timezone.get_default_timezone()}
+    rows = (
+        Request.objects.nocache()
+        .filter(user__isnull=False, method="GET", timestamp__gte=start, timestamp__lt=end)
+        .exclude(path__startswith="/api")
+        .exclude(path__startswith="/wrapped")
+        .order_by()
+        .values_list("user_id", TruncDate("timestamp", **local), ExtractHour("timestamp", **local), Left("path", AREA_PREFIX_LENGTH))
+        .annotate(Count("id"))
+    )
+
+    tallies = {user_id: UsageTally() for user_id in user_ids}
+    for user_id, day, hour, path, count in rows.iterator():
+        if tally := tallies.get(user_id):
+            tally.days[day] += count
+            tally.hours[hour] += count
+            if area := page_area(path):
+                tally.areas[area] += count
+
+    return {user_id: usage_stats(tally) for user_id, tally in tallies.items()}
+
+
+def usage_stats(tally: UsageTally) -> dict:
+    """Turn the request totals of one user into statistics. The earliest month and hour win ties."""
+    days = sorted(tally.days.items())
+    months = Counter()
+    for day, count in days:
+        months[day.month] += count
+
+    busiest_month = busiest_hour = None
+    if days:
+        month, count = months.most_common(1)[0]
+        busiest_month = {"month": month, "count": count}
+        hour, count = min(tally.hours.items(), key=lambda pair: (-pair[1], pair[0]))
+        busiest_hour = {"hour": hour, "count": count}
+
+    return {
+        "active_days": len(days),
+        "top_areas": top_counts(tally.areas),
+        "busiest_month": busiest_month,
+        "busiest_hour": busiest_hour,
+        "requests_by_day": {day.isoformat(): count for day, count in days},
     }

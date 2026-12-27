@@ -1,16 +1,18 @@
 import datetime
 
 from django.contrib import admin
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from ...test.ion_test import IonTestCase
 from ...utils.deletion import HISTORICAL_USER_ID
 from ..eighth.models import EighthActivity, EighthBlock, EighthRoom, EighthScheduledActivity, EighthSignup, EighthSponsor
+from ..logs.models import Request
 from ..users.models import User
 from .models import WrappedSnapshot
-from .snapshots import SchoolYear, build_eighth_stats, planning_style
+from .snapshots import SchoolYear, build_eighth_stats, build_usage_stats, page_area, planning_style
 
 YEAR = SchoolYear.parse("2025-2026")
 # Signups for blocks on 2025-10-01 close at this time, because signup_time is 12:40 by default.
@@ -79,6 +81,13 @@ class WrappedDataTestCase(IonTestCase):
 
     def sign_up(self, user, scheduled_activity, **kwargs):
         return EighthSignup.objects.create(user=user, scheduled_activity=scheduled_activity, **kwargs)
+
+    def visit(self, user, path="/", when=(2025, 10, 1, 9), method="GET"):
+        """Log a request at the given local time."""
+        request = Request.objects.create(user=user, path=path, method=method, ip="", user_agent="", request='{"headers": "secret"}')
+        if isinstance(when, tuple):
+            when = timezone.make_aware(datetime.datetime(*when))
+        Request.objects.filter(id=request.id).update(timestamp=when)
 
     def set_last_change(self, signup, when):
         """Pretend that the last change to the given signup happened at the given time."""
@@ -296,3 +305,114 @@ class SignupTimingTest(WrappedDataTestCase):
         ):
             with self.subTest(seconds=seconds):
                 self.assertEqual(style, planning_style(seconds))
+
+
+class UsageStatsTest(WrappedDataTestCase):
+    def setUp(self):
+        self.user = self.make_user()
+
+    def usage(self):
+        return build_usage_stats(YEAR, [self.user.id])[self.user.id]
+
+    def test_no_requests(self):
+        self.assertEqual(
+            {"active_days": 0, "top_areas": [], "busiest_month": None, "busiest_hour": None, "requests_by_day": {}},
+            self.usage(),
+        )
+
+    def test_counts(self):
+        self.visit(self.user, "/", (2025, 10, 1, 9))
+        self.visit(self.user, "/eighth/signup/12", (2025, 10, 1, 9, 59))
+        self.visit(self.user, "/eighth", (2025, 10, 1, 10))
+        self.visit(self.user, "/bus", (2026, 3, 2, 10))
+        self.visit(self.user, "/eighth", (2026, 3, 2, 22))
+
+        # Only GET requests of the given users are counted.
+        self.visit(self.user, "/eighth/signup", (2026, 4, 1, 9), method="POST")
+        self.visit(self.make_user("2026other"), "/polls")
+        self.visit(None, "/polls")
+
+        self.assertEqual(
+            {
+                "active_days": 2,
+                "top_areas": [{"name": "eighth", "count": 3}, {"name": "bus", "count": 1}, {"name": "dashboard", "count": 1}],
+                "busiest_month": {"month": 10, "count": 3},
+                "busiest_hour": {"hour": 9, "count": 2},
+                "requests_by_day": {"2025-10-01": 3, "2026-03-02": 2},
+            },
+            self.usage(),
+        )
+        self.assertEqual({self.user.id}, set(build_usage_stats(YEAR, [self.user.id])))
+
+    def test_ties(self):
+        # September is earlier in the school year than January.
+        self.visit(self.user, when=(2026, 1, 5, 8))
+        self.visit(self.user, when=(2025, 9, 5, 7))
+        usage = self.usage()
+        self.assertEqual({"month": 9, "count": 1}, usage["busiest_month"])
+        self.assertEqual({"hour": 7, "count": 1}, usage["busiest_hour"])
+
+    def test_local_days(self):
+        # 23:59 and 00:00 local time are different days, although both are on 2025-10-02 in UTC.
+        self.visit(self.user, when=(2025, 10, 1, 23, 59, 59))
+        self.visit(self.user, when=(2025, 10, 2, 0, 0, 0))
+        usage = self.usage()
+        self.assertEqual({"2025-10-01": 1, "2025-10-02": 1}, usage["requests_by_day"])
+        self.assertEqual({"hour": 0, "count": 1}, usage["busiest_hour"])
+
+        # The UTC offset is 4 hours in summer but 5 hours in winter.
+        Request.objects.all().delete()
+        self.visit(self.user, when=datetime.datetime(2025, 9, 10, 4, 30, tzinfo=datetime.UTC))
+        self.visit(self.user, when=datetime.datetime(2025, 12, 10, 4, 30, tzinfo=datetime.UTC))
+        self.assertEqual({"2025-09-10": 1, "2025-12-09": 1}, self.usage()["requests_by_day"])
+
+    def test_year_boundaries(self):
+        self.visit(self.user, when=(2025, 7, 31, 23, 59, 59))
+        self.visit(self.user, when=(2025, 8, 1, 0, 0, 0))
+        self.visit(self.user, when=(2026, 7, 31, 23, 59, 59))
+        self.visit(self.user, when=(2026, 8, 1, 0, 0, 0))
+        self.assertEqual({"2025-08-01": 1, "2026-07-31": 1}, self.usage()["requests_by_day"])
+
+    def test_excluded_paths(self):
+        # These do not even make a day active.
+        for path in ("/api", "/api/", "/api/blocks?format=json", "/wrapped", "/wrapped/debug?user=x"):
+            self.visit(self.user, path)
+        self.assertEqual(0, self.usage()["active_days"])
+
+        # Unknown paths make a day active, but are not a page area.
+        self.visit(self.user, "/wp-login.php")
+        usage = self.usage()
+        self.assertEqual(1, usage["active_days"])
+        self.assertEqual([], usage["top_areas"])
+
+    def test_page_area(self):
+        for path, area in (
+            ("/", "dashboard"),
+            ("/?show_all=1", "dashboard"),
+            ("/?next=/eighth", "dashboard"),
+            ("/eighth", "eighth"),
+            ("/eighth?date=2025-10-01", "eighth"),
+            ("/eighth/signup/12?next=/bus", "eighth"),
+            ("/announcements", "announcements"),
+            ("/announcements/archive", "announcements"),
+            ("/announcementsx", None),
+            ("/eighthish", None),
+            ("//eighth", None),
+            ("/Eighth", None),
+            ("/logout", None),
+            ("/.env", None),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(area, page_area(path))
+
+                # The result must be the same after the database has cut off the path.
+                Request.objects.all().delete()
+                self.visit(self.user, path)
+                self.assertEqual([{"name": area, "count": 1}] if area else [], self.usage()["top_areas"])
+
+    def test_sensitive_column_is_not_loaded(self):
+        self.visit(self.user)
+        with CaptureQueriesContext(connection) as queries:
+            self.usage()
+        self.assertEqual(1, len(queries))
+        self.assertNotIn('"request"', queries[0]["sql"])
