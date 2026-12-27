@@ -203,6 +203,38 @@ class EighthStatsTest(WrappedDataTestCase):
             stats["top_sponsors"],
         )
 
+    def test_placeholder_rooms(self):
+        user = self.make_user()
+        names = ("Gym", "To Be Determined", "TO BE ASSIGNED", "to be announced", "Lab (to be determined)")
+        gym, determined, assigned, announced, lab = (EighthRoom.objects.create(name=name) for name in names)
+
+        chess = EighthActivity.objects.create(name="Chess")
+        chess.rooms.add(gym)
+        undecided = EighthActivity.objects.create(name="Undecided")
+        undecided.rooms.add(determined)
+
+        for day, activity, rooms in (
+            (1, chess, ()),  # Uses the default room
+            (2, chess, (determined,)),  # Only placeholders, which does not mean that the default room was used
+            (3, chess, (assigned, announced)),
+            (4, chess, (determined, lab)),  # Only the placeholder is left out, and a partial match is not one
+            (5, undecided, ()),  # The default room is a placeholder
+        ):
+            scheduled = self.schedule(activity, datetime.date(2025, 10, day))
+            scheduled.rooms.add(*rooms)
+            self.sign_up(user, scheduled)
+
+        stats = build_eighth_stats(YEAR)[user.id]
+        self.assertEqual(5, stats["total_signups"])
+        self.assertEqual([{"name": "Gym", "count": 1}, {"name": "Lab (to be determined)", "count": 1}], stats["top_rooms"])
+
+    def test_only_placeholder_rooms(self):
+        user = self.make_user()
+        scheduled = self.schedule("Chess")
+        scheduled.rooms.add(EighthRoom.objects.create(name="To Be Determined"))
+        self.sign_up(user, scheduled)
+        self.assertEqual([], build_eighth_stats(YEAR)[user.id]["top_rooms"])
+
     def test_placeholder_user_is_excluded(self):
         placeholder = User.objects.create(id=HISTORICAL_USER_ID, username="placeholder")
         self.sign_up(placeholder, self.schedule("Chess"))

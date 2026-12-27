@@ -22,6 +22,9 @@ from ..logs.models import Request
 
 TOP_COUNT = 5
 LAST_MINUTE_WINDOW = datetime.timedelta(minutes=10)
+#: Lowercase names of rooms that only mean that there is no room yet. Only exact matches count, unlike in
+#: ``EighthRoom.to_be_determined``, so that a real room is never left out.
+PLACEHOLDER_ROOMS = frozenset(("to be announced", "to be assigned", "to be determined"))
 
 DASHBOARD = "dashboard"
 #: The first path segments that are counted as page areas, in addition to the dashboard at "/"
@@ -138,8 +141,16 @@ def group_values(rows: Iterable[tuple]) -> dict[int, set]:
     return dict(groups)
 
 
+def without_placeholders(rooms: Iterable[str]) -> list[str]:
+    """Return the names of the rooms that are not placeholders."""
+    return [name for name in rooms if name.lower() not in PLACEHOLDER_ROOMS]
+
+
 def load_scheduled_activities(year: SchoolYear) -> dict[int, ScheduledActivityInfo]:
-    """Return every scheduled activity in the given year by ID, with activity defaults applied to its rooms and sponsors."""
+    """Return every scheduled activity in the given year by ID, with activity defaults applied to its rooms and sponsors.
+
+    Placeholder rooms are left out only after that. An activity that was moved to a placeholder room did not meet in its default room.
+    """
     in_year = {"eighthscheduledactivity__block__date__range": year.dates}
     room = ("eighthroom__name",)
     # Different sponsors can share a last name, which is all that EighthSponsor.name normally shows.
@@ -163,7 +174,7 @@ def load_scheduled_activities(year: SchoolYear) -> dict[int, ScheduledActivityIn
             block_letter=block_letter,
             deadline=timezone.make_aware(datetime.datetime.combine(date, signup_time), timezone.get_default_timezone()),
             attendance_taken=attendance_taken,
-            rooms=rooms.get(scheduled_id) or default_rooms.get(activity_id, ()),
+            rooms=without_placeholders(rooms.get(scheduled_id) or default_rooms.get(activity_id, ())),
             sponsors=sponsors.get(scheduled_id) or default_sponsors.get(activity_id, ()),
         )
         for scheduled_id, activity_id, date, signup_time, block_letter, attendance_taken in rows

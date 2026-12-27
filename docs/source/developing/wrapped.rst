@@ -16,8 +16,12 @@ Building the snapshots
 Run this near the end of the school year:
 
 - **After** attendance has been taken for the last eighth period block. Everything that is in the database counts, including signups for blocks that have not happened yet.
-- **Before** ``year_cleanup``, ``delete_users``, or anything else that deletes graduated students. Deleting a user also deletes their signups and their snapshots. If it is too late for that, their classmates' ranks will be wrong as well, because there are fewer people to compare them to.
+- **Before** ``year_cleanup``, ``delete_users``, or anything else that deletes graduated students. Deleting a user also deletes their signups. If it is too late for that, their classmates' ranks will be wrong as well, because there are fewer people to compare them to.
 - **Before** old entries are removed from the request log.
+
+.. warning::
+
+    Building the snapshots before ``year_cleanup`` is not enough. Deleting an account also deletes its snapshots, so seniors need time to view theirs before ``year_cleanup`` deletes their accounts. Build the snapshots, enable Ion Wrapped, and only run ``year_cleanup`` after seniors have had that time.
 
 It is fine to run the command after August 1, because the school year only depends on ``--year``. A school year goes from August 1 through July 31.
 
@@ -84,6 +88,7 @@ Everyone with at least one eighth period signup in the school year gets a snapsh
 
 - ``after_deadline_signups`` includes signups that Ion marked as after the deadline, and signups that users made themselves after the block's signup time. Other changes by administrators do not count.
 - ``timing`` only includes signups that users made themselves and that were not after the deadline. If they switched activities, the time of the last switch counts. ``last_minute_signups`` are those in the last 10 minutes. ``planning_style()`` in ``snapshots.py`` turns the median into a planning style when displaying it.
+- ``top_rooms`` uses the default rooms of an activity if none were set for that block. Rooms named exactly "To Be Announced", "To Be Assigned" or "To Be Determined", ignoring case, are left out. If those are the only rooms set for a block, the default rooms are not used instead. To leave out another name, add it to ``PLACEHOLDER_ROOMS`` in ``snapshots.py``.
 - ``absences`` includes absences that ``year_cleanup`` has archived.
 - ``usage`` only includes ``GET`` requests, and nothing below ``/api`` or ``/wrapped``. ``active_days`` is the number of different days with such a request. ``top_areas`` only includes the pages listed in ``PAGE_AREAS``.
 - The ``top_percent`` ranks compare users with everyone who gets a snapshot for that year. 5 means that the user is in the top 5 percent. Users with the same value share a rank, and there is no rank for a value of zero.
