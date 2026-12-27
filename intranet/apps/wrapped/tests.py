@@ -310,6 +310,91 @@ class SignupTimingTest(WrappedDataTestCase):
         self.set_last_change(signup, DEADLINE + datetime.timedelta(days=1))
         self.assertEqual(3 * 86400, self.timing(user)["median_lead_seconds"])
 
+    def transfer(self, signup, letter="A"):
+        """Move the signup to a new activity like the admin view for transferring students, which does not write any history."""
+        destination = self.schedule(f"Transfer {letter}", letter=letter, attendance_taken=True)
+        signup.scheduled_activity.eighthsignup_set.update(scheduled_activity=destination)
+        signup.refresh_from_db()
+
+    def assert_only_lead_time(self, user, lead_time):
+        """Check that the user has a single signup, which is on time and was made the given time before the deadline."""
+        stats = build_eighth_stats(YEAR)[user.id]
+        self.assertEqual(1, stats["total_signups"])
+        self.assertEqual(0, stats["after_deadline_signups"])
+        self.assertEqual(lead_time.total_seconds(), stats["timing"]["median_lead_seconds"])
+
+    def test_transfer(self):
+        user = self.make_user()
+        signup = self.sign_up_before(user, datetime.timedelta(days=2))
+        self.transfer(signup)
+        self.assert_only_lead_time(user, datetime.timedelta(days=2))
+
+    def test_transfer_then_absence_email(self):
+        user = self.make_user()
+        signup = self.sign_up_before(user, datetime.timedelta(days=2))
+        self.transfer(signup)
+        EighthSignup.objects.filter(id=signup.id).update(was_absent=True)
+        call_command("absence_email", "--silent")
+
+        # The command is the first to save the new activity to the history.
+        self.assertTrue(EighthSignup.history.filter(scheduled_activity=signup.scheduled_activity, absence_emailed=True).exists())
+        self.assert_only_lead_time(user, datetime.timedelta(days=2))
+
+        # Clearing the absence afterwards is not a switch either.
+        signup.refresh_from_db()
+        signup.was_absent = signup.absence_emailed = False
+        signup.save()
+        self.assert_only_lead_time(user, datetime.timedelta(days=2))
+
+    def test_switch_then_transfer(self):
+        user = self.make_user()
+        signup = self.sign_up_before(user, datetime.timedelta(days=5))
+        EighthSignup.objects.filter(id=signup.id).update(created_time=DEADLINE - datetime.timedelta(days=5))
+        signup.scheduled_activity = self.schedule("Second")
+        signup.save()
+        self.set_last_change(signup, DEADLINE - datetime.timedelta(days=1))
+
+        # The switch is the last thing that the student did, whether or not something is saved after the transfer.
+        self.transfer(signup)
+        self.assert_only_lead_time(user, datetime.timedelta(days=1))
+        signup.accept_pass()
+        self.assert_only_lead_time(user, datetime.timedelta(days=1))
+
+    def test_transfer_then_archiving(self):
+        user = self.make_user()
+        signup = self.sign_up_before(user, datetime.timedelta(days=2))
+        self.transfer(signup)
+        EighthSignup.objects.filter(id=signup.id).update(was_absent=True)
+        signup.refresh_from_db()
+        signup.archive_remove_absence()
+        self.assert_only_lead_time(user, datetime.timedelta(days=2))
+
+    def test_switch_after_transfer(self):
+        user = self.make_user()
+        signup = self.sign_up_before(user, datetime.timedelta(days=5))
+        self.transfer(signup)
+        signup.scheduled_activity = self.schedule("Second")
+        signup.save()
+        self.set_last_change(signup, DEADLINE - datetime.timedelta(days=1))
+        self.assert_only_lead_time(user, datetime.timedelta(days=1))
+
+    def test_each_transfer_flag(self):
+        for letter, flag in zip("ABCD", ("was_absent", "archived_was_absent", "absence_emailed", "pass_accepted"), strict=True):
+            with self.subTest(flag=flag):
+                user = self.make_user(f"2026{flag}")
+                signup = self.sign_up_before(user, datetime.timedelta(days=2), letter)
+                self.transfer(signup, letter)
+                setattr(signup, flag, True)
+                signup.save()
+                self.assert_only_lead_time(user, datetime.timedelta(days=2))
+
+    def test_history_without_signup(self):
+        user = self.make_user()
+        signup = self.sign_up_before(user, datetime.timedelta(days=2), was_absent=True)
+        EighthSignup.objects.filter(id=signup.id).update(created_time=DEADLINE - datetime.timedelta(days=3))
+        # The history only starts after the block, so it does not say when the student signed up.
+        self.assert_only_lead_time(user, datetime.timedelta(days=3))
+
     def test_missing_history(self):
         user = self.make_user()
         signup = self.sign_up(user, self.schedule("Chess"), own_signup=True)
