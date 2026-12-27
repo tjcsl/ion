@@ -11,6 +11,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from ...test.ion_test import IonTestCase
+from ...utils.date import get_senior_graduation_year
 from ...utils.deletion import HISTORICAL_USER_ID
 from ..eighth.models import EighthActivity, EighthBlock, EighthRoom, EighthScheduledActivity, EighthSignup, EighthSponsor
 from ..groups.models import Group
@@ -299,9 +300,7 @@ class SignupTimingTest(WrappedDataTestCase):
 
         # Switching counts from the time of the switch, although it is still the same signup.
         for scheduled, days in ((second, 4), (first, 3)):
-            signup.scheduled_activity = scheduled
-            signup.save()
-            self.set_last_change(signup, DEADLINE - datetime.timedelta(days=days))
+            self.switch(signup, scheduled, datetime.timedelta(days=days))
             self.assertEqual(days * 86400, self.timing(user)["median_lead_seconds"])
 
         # Later changes that keep the activity, such as taking attendance, make no difference.
@@ -309,6 +308,14 @@ class SignupTimingTest(WrappedDataTestCase):
         signup.save()
         self.set_last_change(signup, DEADLINE + datetime.timedelta(days=1))
         self.assertEqual(3 * 86400, self.timing(user)["median_lead_seconds"])
+
+    def switch(self, signup, scheduled_activity, lead_time):
+        """Switch to a different activity the given time before the deadline, saving the same fields as add_user()."""
+        signup.previous_activity_name = signup.scheduled_activity.activity.name_with_flags
+        signup.scheduled_activity = scheduled_activity
+        signup.was_absent = signup.absence_acknowledged = signup.pass_accepted = False
+        signup.save()
+        self.set_last_change(signup, DEADLINE - lead_time)
 
     def transfer(self, signup, letter="A"):
         """Move the signup to a new activity like the admin view for transferring students, which does not write any history."""
@@ -350,9 +357,7 @@ class SignupTimingTest(WrappedDataTestCase):
         user = self.make_user()
         signup = self.sign_up_before(user, datetime.timedelta(days=5))
         EighthSignup.objects.filter(id=signup.id).update(created_time=DEADLINE - datetime.timedelta(days=5))
-        signup.scheduled_activity = self.schedule("Second")
-        signup.save()
-        self.set_last_change(signup, DEADLINE - datetime.timedelta(days=1))
+        self.switch(signup, self.schedule("Second"), datetime.timedelta(days=1))
 
         # The switch is the last thing that the student did, whether or not something is saved after the transfer.
         self.transfer(signup)
@@ -373,10 +378,42 @@ class SignupTimingTest(WrappedDataTestCase):
         user = self.make_user()
         signup = self.sign_up_before(user, datetime.timedelta(days=5))
         self.transfer(signup)
-        signup.scheduled_activity = self.schedule("Second")
-        signup.save()
-        self.set_last_change(signup, DEADLINE - datetime.timedelta(days=1))
+        self.switch(signup, self.schedule("Second"), datetime.timedelta(days=1))
         self.assert_only_lead_time(user, datetime.timedelta(days=1))
+
+    def test_switch_back_after_transfer(self):
+        user = self.make_user()
+        signup = self.sign_up_before(user, datetime.timedelta(days=5))
+        original = signup.scheduled_activity
+        self.transfer(signup)
+        # The history contains only the original activity, but the student still made a new choice.
+        self.switch(signup, original, datetime.timedelta(days=1))
+        self.assert_only_lead_time(user, datetime.timedelta(days=1))
+
+    def test_transfer_then_cleared_absence(self):
+        user = self.make_user()
+        signup = self.sign_up_before(user, datetime.timedelta(days=5))
+        self.switch(signup, self.schedule("Second"), datetime.timedelta(days=2))
+        self.transfer(signup)
+        EighthSignup.objects.filter(id=signup.id).update(was_absent=True)
+
+        # If the absence is cleared before the email is sent, the first record with the new activity looks like any other.
+        signup.refresh_from_db()
+        signup.was_absent = False
+        signup.save()
+        self.assert_only_lead_time(user, datetime.timedelta(days=2))
+
+    def test_switching_with_add_user(self):
+        # Graduated students cannot sign up.
+        user = User.objects.create(username="student", user_type="student", graduation_year=get_senior_graduation_year())
+        first, second = self.schedule("First"), self.schedule("Second")
+        for scheduled, days in ((first, 3), (second, 2), (first, 1)):
+            scheduled.add_user(user, force=True)
+            signup = EighthSignup.objects.nocache().get(user=user)
+            self.set_last_change(signup, DEADLINE - datetime.timedelta(days=days))
+            # Without a request, add_user() does not know that the students did this themselves.
+            EighthSignup.objects.filter(id=signup.id).update(own_signup=True)
+            self.assert_only_lead_time(user, datetime.timedelta(days=days))
 
     def test_each_transfer_flag(self):
         for letter, flag in zip("ABCD", ("was_absent", "archived_was_absent", "absence_emailed", "pass_accepted"), strict=True):

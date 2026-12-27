@@ -25,7 +25,7 @@ LAST_MINUTE_WINDOW = datetime.timedelta(minutes=10)
 #: Lowercase names of rooms that only mean that there is no room yet. Only exact matches count, unlike in
 #: ``EighthRoom.to_be_determined``, so that a real room is never left out.
 PLACEHOLDER_ROOMS = frozenset(("to be announced", "to be assigned", "to be determined"))
-#: If one of these is set when an activity first appears in the history of a signup, the student was transferred to it.
+#: What only happens to a signup after its block. A history record with one of these set is not a signup or a switch.
 AFTER_BLOCK_FLAGS = ("was_absent", "archived_was_absent", "absence_emailed", "pass_accepted")
 
 DASHBOARD = "dashboard"
@@ -190,22 +190,23 @@ def load_signup_times(signups: QuerySet) -> dict[int, datetime.datetime]:
     too late, because it also changes when, for example, attendance is taken. Only the history has the answer.
 
     When administrators transfer the students of an activity, that is not saved to the history. The new activity
-    then first appears in the record of a later change, if at all. Such records are recognized by what only
-    happens after a block, and their time is ignored. Signups without any usable record are left out.
+    then first appears in the record of a later change, if at all, so a different activity does not prove that the
+    student switched. ``previous_activity_name`` does, because only a switch changes it. Signups without any usable
+    record are left out.
     """
     history = (
         EighthSignup.history.filter(id__in=signups.values("id"))
         .nocache()
         .order_by("id", "history_date", "history_id")
-        .values_list("id", "scheduled_activity_id", "history_date", *AFTER_BLOCK_FLAGS)
+        .values_list("id", "previous_activity_name", "history_date", *AFTER_BLOCK_FLAGS)
     )
 
     times = {}
     previous = None
-    for signup_id, scheduled_id, history_date, *after_block in history.iterator():
-        if (signup_id, scheduled_id) != previous and not any(after_block):
+    for signup_id, previous_activity_name, history_date, *after_block in history.iterator():
+        if (signup_id, previous_activity_name) != previous and not any(after_block):
             times[signup_id] = history_date
-        previous = (signup_id, scheduled_id)
+        previous = (signup_id, previous_activity_name)
     return times
 
 
