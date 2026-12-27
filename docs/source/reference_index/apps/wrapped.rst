@@ -8,7 +8,9 @@ wrapped
    :toctree: ../../reference
 
    apps
-   management.commands.warm_wrapped_cache
-   stats
+   management.commands.build_wrapped_snapshots
+   models
+   snapshots
+   tests
    urls
    views
