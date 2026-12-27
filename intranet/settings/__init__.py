@@ -415,7 +415,6 @@ LIST_OF_INDEPENDENT_CSS = [
     "printing",
     "polls",
     "groups",
-    "wrapped",
     "board",
     "announcements.form",
     "announcements.request",
