@@ -7,11 +7,13 @@ from django.core.management import CommandError, call_command
 from django.db import IntegrityError, connection, transaction
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
 from django.utils import timezone
 
 from ...test.ion_test import IonTestCase
 from ...utils.deletion import HISTORICAL_USER_ID
 from ..eighth.models import EighthActivity, EighthBlock, EighthRoom, EighthScheduledActivity, EighthSignup, EighthSponsor
+from ..groups.models import Group
 from ..logs.models import Request
 from ..users.models import User
 from .models import WrappedSnapshot
@@ -578,3 +580,102 @@ class BuildWrappedSnapshotsTest(WrappedDataTestCase):
         # The year is never guessed.
         with self.assertRaises(CommandError):
             call_command("build_wrapped_snapshots")
+
+
+class WrappedViewTest(WrappedDataTestCase):
+    def test_disabled(self):
+        self.make_user("2026student")
+        self.login("2026student")
+        with self.settings(ENABLE_ION_WRAPPED=False):
+            self.assertEqual(404, self.client.get("/wrapped/").status_code)
+
+    @override_settings(ENABLE_ION_WRAPPED=True)
+    def test_student(self):
+        self.make_user("2026student")
+        self.login("2026student")
+        for path in ("/wrapped", "/wrapped/"):
+            response = self.client.get(path)
+            self.assertEqual(200, response.status_code)
+            self.assertTemplateUsed(response, "wrapped/coming_soon.html")
+            self.assertContains(response, "coming soon")
+
+    @override_settings(ENABLE_ION_WRAPPED=True)
+    def test_non_student(self):
+        User.objects.create(username="teacher", user_type="teacher")
+        self.login("teacher")
+        self.assertEqual(403, self.client.get("/wrapped/").status_code)
+
+    @override_settings(ENABLE_ION_WRAPPED=True)
+    def test_anonymous(self):
+        self.assertRedirects(self.client.get("/wrapped/"), "/login?next=/wrapped", fetch_redirect_response=False)
+
+
+@override_settings(ENABLE_ION_WRAPPED=False)
+class WrappedDebugViewTest(WrappedDataTestCase):
+    def setUp(self):
+        self.student = self.make_user("2026student")
+        self.sign_up(self.student, self.schedule("Chess", attendance_taken=True), was_absent=True)
+        self.visit(self.student, "/polls")
+        call_command("build_wrapped_snapshots", year="2025-2026", stdout=StringIO())
+        self.snapshot = WrappedSnapshot.objects.get()
+
+    def login_as(self, username, *groups, **kwargs):
+        user = User.objects.create(username=username, **kwargs)
+        user.groups.add(*(Group.objects.get_or_create(name=name)[0] for name in groups))
+        self.login(username)
+
+    def get(self, username="2026student", path="/wrapped/debug/"):
+        return self.client.get(path, {"user": username})
+
+    def test_superuser(self):
+        self.login_as("root", user_type="teacher", is_superuser=True)
+        response = self.get()
+        self.assertEqual(200, response.status_code)
+        self.assertEqual("application/json", response["Content-Type"])
+        result = response.json()
+        self.assertEqual("2026student", result["user"])
+        self.assertEqual("2025-2026", result["school_year"])
+        self.assertEqual(WrappedSnapshot.SCHEMA_VERSION, result["schema_version"])
+        self.assertEqual(self.snapshot.data, result["data"])
+        self.assertEqual({"eighth", "usage"}, set(result["data"]))
+
+        # The URL without a trailing slash works as well.
+        self.assertEqual("/wrapped/debug", reverse("wrapped_debug"))
+        self.assertEqual(result, self.get(path="/wrapped/debug").json())
+
+    def test_eighth_admins(self):
+        for group in ("admin_eighth", "admin_all"):
+            with self.subTest(group=group):
+                self.login_as(f"{group}_user", group, user_type="teacher")
+                response = self.get()
+                self.assertEqual(200, response.status_code)
+
+                # They can see signup timing and absences.
+                data = response.json()["data"]
+                self.assertEqual({"eighth": self.snapshot.data["eighth"]}, data)
+                self.assertIn("timing", data["eighth"])
+                self.assertEqual({"absences": 1}, data["eighth"]["private"])
+
+                # There is no trace of the usage data anywhere in the response.
+                for text in ("usage", "active_days", "polls", "requests_by_day", "busiest", "top_areas"):
+                    self.assertNotContains(response, text)
+
+    def test_everyone_else(self):
+        self.assertRedirects(self.get(), "/login?next=/wrapped/debug%3Fuser%3D2026student", fetch_redirect_response=False)
+
+        # Not even the student or people who can see attendance are allowed to use this page.
+        self.login("2026student")
+        self.assertEqual(403, self.get().status_code)
+        self.login_as("teacher", user_type="teacher")
+        self.assertEqual(403, self.get().status_code)
+        self.login_as("otheradmin", "admin_announcements", user_type="teacher")
+        self.assertEqual(403, self.get().status_code)
+        # They cannot find out who has a snapshot either.
+        self.assertEqual(403, self.get("nobody").status_code)
+
+    def test_not_found(self):
+        self.login_as("root", user_type="teacher", is_superuser=True)
+        self.assertEqual(404, self.get("nobody").status_code)
+        self.assertEqual(404, self.client.get("/wrapped/debug/").status_code)
+        with self.settings(ION_WRAPPED_YEAR="2024-2025"):
+            self.assertEqual(404, self.get().status_code)
