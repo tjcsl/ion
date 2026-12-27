@@ -7,11 +7,14 @@ from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
+#: The placeholder account that takes over objects of deleted users
+HISTORICAL_USER_ID = 7011
+
 
 def set_historical_user(collector, field, sub_objs, using):
     from intranet.apps.eighth.models import EighthSignup, EighthSponsor  # pylint: disable=import-outside-toplevel,cyclic-import
 
-    teststaff, _ = get_user_model().objects.get_or_create(id=7011)
+    teststaff, _ = get_user_model().objects.get_or_create(id=HISTORICAL_USER_ID)
     for obj in sub_objs:
         if isinstance(obj, EighthSignup):
             scheduled_activity = obj.scheduled_activity
@@ -35,7 +38,7 @@ def set_historical_user(collector, field, sub_objs, using):
 
 def handle_eighth_sponsor_deletion(in_obj, eighth_sponsor):
     original = None
-    teststaff, _ = get_user_model().objects.get_or_create(id=7011)
+    teststaff, _ = get_user_model().objects.get_or_create(id=HISTORICAL_USER_ID)
     c = Collector(using="default")
     c.collect([in_obj])
     objects = c.instances_with_model()
