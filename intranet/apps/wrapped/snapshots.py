@@ -331,3 +331,41 @@ def usage_stats(tally: UsageTally) -> dict:
         "busiest_hour": busiest_hour,
         "requests_by_day": {day.isoformat(): count for day, count in days},
     }
+
+
+def top_percents(values: Mapping[int, int]) -> dict[int, float | None]:
+    """Return how far up each user is among all users, as a "top x percent" number.
+
+    Args:
+        values: The value of each user, by user ID. More is better.
+
+    Returns:
+        The percentage by user ID. The best of 200 users is in the top 0.5 percent. Users with the same value
+        share the best rank among them. Users with a value of zero have no rank, but still count for the others.
+    """
+    ranks = {}
+    for rank, value in enumerate(sorted(values.values(), reverse=True), start=1):
+        ranks.setdefault(value, rank)
+    return {user_id: 100 * ranks[value] / len(values) if value > 0 else None for user_id, value in values.items()}
+
+
+def build_snapshot_data(year: SchoolYear, *, include_usage: bool = True) -> dict[int, dict]:
+    """Return the snapshot data of every user with at least one 8th period signup in the given year, by user ID.
+
+    Args:
+        year: The school year.
+        include_usage: Whether to read the request log. If not, ``usage`` is None.
+    """
+    eighth = build_eighth_stats(year)
+    ranks = top_percents({user_id: stats["unique_activities"] for user_id, stats in eighth.items()})
+    for user_id, stats in eighth.items():
+        stats["unique_activities_top_percent"] = ranks[user_id]
+
+    usage = {}
+    if include_usage:
+        usage = build_usage_stats(year, eighth.keys())
+        ranks = top_percents({user_id: stats["active_days"] for user_id, stats in usage.items()})
+        for user_id, stats in usage.items():
+            stats["active_days_top_percent"] = ranks[user_id]
+
+    return {user_id: {"eighth": stats, "usage": usage.get(user_id)} for user_id, stats in eighth.items()}

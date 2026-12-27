@@ -1,6 +1,9 @@
 import datetime
+from io import StringIO
+from unittest.mock import patch
 
 from django.contrib import admin
+from django.core.management import CommandError, call_command
 from django.db import IntegrityError, connection, transaction
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
@@ -12,7 +15,7 @@ from ..eighth.models import EighthActivity, EighthBlock, EighthRoom, EighthSched
 from ..logs.models import Request
 from ..users.models import User
 from .models import WrappedSnapshot
-from .snapshots import SchoolYear, build_eighth_stats, build_usage_stats, page_area, planning_style
+from .snapshots import SchoolYear, build_eighth_stats, build_usage_stats, page_area, planning_style, top_percents
 
 YEAR = SchoolYear.parse("2025-2026")
 # Signups for blocks on 2025-10-01 close at this time, because signup_time is 12:40 by default.
@@ -416,3 +419,162 @@ class UsageStatsTest(WrappedDataTestCase):
             self.usage()
         self.assertEqual(1, len(queries))
         self.assertNotIn('"request"', queries[0]["sql"])
+
+
+class TopPercentTest(IonTestCase):
+    def test_ties_and_zeros(self):
+        # Users 2 and 3 share second place, so user 4 is fourth. User 5 has no rank, but counts as one of the five.
+        self.assertEqual({1: 20, 2: 40, 3: 40, 4: 80, 5: None}, top_percents({1: 9, 2: 5, 3: 5, 4: 1, 5: 0}))
+
+    def test_small_groups(self):
+        self.assertEqual({}, top_percents({}))
+        self.assertEqual({1: 100}, top_percents({1: 3}))
+        self.assertEqual({1: None}, top_percents({1: 0}))
+
+
+class BuildWrappedSnapshotsTest(WrappedDataTestCase):
+    def setUp(self):
+        # Alice has the most different activities, and Bob has the most active days.
+        self.alice, self.bob, self.carol = (self.make_user(f"2026{name}") for name in ("alice", "bob", "carol"))
+        for letter, users in {"A": [self.alice, self.bob, self.carol], "B": [self.alice, self.bob], "C": [self.alice]}.items():
+            scheduled = self.schedule(f"Activity {letter}", letter=letter)
+            for user in users:
+                self.sign_up(user, scheduled)
+        for day in (1, 2, 3):
+            self.visit(self.bob, when=(2025, 10, day, 9))
+        self.visit(self.alice)
+
+    def build(self, *args, year="2025-2026", **options):
+        out = StringIO()
+        call_command("build_wrapped_snapshots", *args, year=year, stdout=out, **options)
+        return out.getvalue()
+
+    def data(self, user):
+        return WrappedSnapshot.objects.get(user=user).data
+
+    def test_build(self):
+        # Users without signups do not get a snapshot, even if they use Ion.
+        self.visit(self.make_user("2026nosignups"))
+
+        before = timezone.now()
+        self.assertIn("Wrote 3 snapshots.", self.build())
+        self.assertEqual({self.alice.id, self.bob.id, self.carol.id}, set(WrappedSnapshot.objects.values_list("user_id", flat=True)))
+
+        snapshot = WrappedSnapshot.objects.get(user=self.alice)
+        self.assertEqual("2025-2026", snapshot.school_year)
+        self.assertEqual(WrappedSnapshot.SCHEMA_VERSION, snapshot.schema_version)
+        self.assertGreaterEqual(snapshot.generated_at, before)
+        self.assertEqual({"eighth", "usage"}, set(snapshot.data))
+        self.assertEqual(3, snapshot.data["eighth"]["unique_activities"])
+        self.assertAlmostEqual(100 / 3, snapshot.data["eighth"]["unique_activities_top_percent"])
+        self.assertEqual(1, snapshot.data["usage"]["active_days"])
+        self.assertAlmostEqual(200 / 3, snapshot.data["usage"]["active_days_top_percent"])
+
+        self.assertAlmostEqual(200 / 3, self.data(self.bob)["eighth"]["unique_activities_top_percent"])
+        self.assertAlmostEqual(100 / 3, self.data(self.bob)["usage"]["active_days_top_percent"])
+
+        # Carol never visited Ion, so there is no rank for that.
+        self.assertEqual(0, self.data(self.carol)["usage"]["active_days"])
+        self.assertIsNone(self.data(self.carol)["usage"]["active_days_top_percent"])
+
+    def test_run_again(self):
+        self.build()
+        old = {snapshot.user_id: snapshot for snapshot in WrappedSnapshot.objects.all()}
+
+        # Without any changes, only generated_at changes. The batch size makes no difference.
+        self.build(batch_size=1)
+        for snapshot in WrappedSnapshot.objects.all():
+            self.assertEqual(old[snapshot.user_id].id, snapshot.id)
+            self.assertEqual(old[snapshot.user_id].data, snapshot.data)
+            self.assertGreater(snapshot.generated_at, old[snapshot.user_id].generated_at)
+
+        # New data is picked up.
+        self.sign_up(self.carol, self.schedule("Activity D", letter="D"))
+        self.build()
+        self.assertEqual(3, WrappedSnapshot.objects.count())
+        self.assertEqual(2, self.data(self.carol)["eighth"]["unique_activities"])
+
+    def test_dry_run(self):
+        self.assertIn("Dry run: not writing 3 snapshots.", self.build(dry_run=True))
+        self.assertFalse(WrappedSnapshot.objects.exists())
+
+    def test_single_user(self):
+        self.build()
+        everyone = {user: self.data(user) for user in (self.alice, self.bob, self.carol)}
+        WrappedSnapshot.objects.filter(user=self.bob).delete()
+
+        # Bob is ranked against everyone, although only his snapshot is written.
+        self.build(user="2026bob")
+        self.assertEqual(everyone, {user: self.data(user) for user in everyone})
+
+        # This does not depend on the snapshots of the others.
+        WrappedSnapshot.objects.all().delete()
+        self.build(user="2026bob")
+        self.assertEqual(everyone[self.bob], WrappedSnapshot.objects.get().data)
+
+    def test_skip_logs(self):
+        self.build()
+        old = self.data(self.bob)
+        self.sign_up(self.bob, self.schedule("Activity D", letter="D"))
+        self.visit(self.bob, when=(2025, 10, 4, 9))
+        new_user = self.make_user("2026new")
+        self.sign_up(new_user, EighthScheduledActivity.objects.first())
+
+        # The request log is not even read.
+        with patch("intranet.apps.wrapped.snapshots.build_usage_stats") as mock:
+            self.build(skip_logs=True)
+        mock.assert_not_called()
+
+        # 8th period data is updated, while the usage data and its rank stay as they were.
+        self.assertEqual(3, self.data(self.bob)["eighth"]["unique_activities"])
+        self.assertEqual(25, self.data(self.bob)["eighth"]["unique_activities_top_percent"])
+        self.assertEqual(old["usage"], self.data(self.bob)["usage"])
+        self.assertIsNotNone(old["usage"]["active_days_top_percent"])
+        self.assertIsNone(self.data(new_user)["usage"])
+
+        # A complete run fills in what is missing.
+        self.build()
+        self.assertEqual(4, self.data(self.bob)["usage"]["active_days"])
+        self.assertEqual(0, self.data(new_user)["usage"]["active_days"])
+
+    def test_skip_logs_for_single_user(self):
+        self.build()
+        old = self.data(self.bob)
+        self.build(user="2026bob", skip_logs=True)
+        self.assertEqual(old, self.data(self.bob))
+
+    def test_past_year(self):
+        # It is already the next school year, which has data as well.
+        self.sign_up(self.alice, self.schedule("Next year", datetime.date(2026, 9, 9)))
+        self.visit(self.alice, when=(2026, 9, 9, 9))
+        self.build()
+        expected = self.data(self.alice)
+
+        WrappedSnapshot.objects.all().delete()
+        with patch("django.utils.timezone.now", return_value=timezone.make_aware(datetime.datetime(2026, 9, 10))):
+            self.build()
+        self.assertEqual(expected, self.data(self.alice))
+        self.assertEqual({"2025-10-01": 1}, expected["usage"]["requests_by_day"])
+
+        # Both years can exist at the same time.
+        self.build(year="2026-2027")
+        self.assertEqual(1, WrappedSnapshot.objects.get(user=self.alice, school_year="2026-2027").data["eighth"]["total_signups"])
+        self.assertEqual(2, WrappedSnapshot.objects.filter(user=self.alice).count())
+
+    def test_errors(self):
+        self.make_user("2026nosignups")
+        for options in (
+            {"year": "2025"},
+            {"year": "2020-2021"},  # No data
+            {"batch_size": 0},
+            {"user": "nobody"},
+            {"user": ""},
+            {"user": "2026nosignups"},
+        ):
+            with self.subTest(options=options), self.assertRaises(CommandError):
+                self.build(**options)
+        self.assertFalse(WrappedSnapshot.objects.exists())
+
+        # The year is never guessed.
+        with self.assertRaises(CommandError):
+            call_command("build_wrapped_snapshots")
