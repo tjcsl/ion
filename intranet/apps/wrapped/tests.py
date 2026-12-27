@@ -10,9 +10,11 @@ from ...utils.deletion import HISTORICAL_USER_ID
 from ..eighth.models import EighthActivity, EighthBlock, EighthRoom, EighthScheduledActivity, EighthSignup, EighthSponsor
 from ..users.models import User
 from .models import WrappedSnapshot
-from .snapshots import SchoolYear, build_eighth_stats
+from .snapshots import SchoolYear, build_eighth_stats, planning_style
 
 YEAR = SchoolYear.parse("2025-2026")
+# Signups for blocks on 2025-10-01 close at this time, because signup_time is 12:40 by default.
+DEADLINE = timezone.make_aware(datetime.datetime(2025, 10, 1, 12, 40))
 
 
 class WrappedSnapshotModelTest(IonTestCase):
@@ -77,6 +79,17 @@ class WrappedDataTestCase(IonTestCase):
 
     def sign_up(self, user, scheduled_activity, **kwargs):
         return EighthSignup.objects.create(user=user, scheduled_activity=scheduled_activity, **kwargs)
+
+    def set_last_change(self, signup, when):
+        """Pretend that the last change to the given signup happened at the given time."""
+        record = signup.history.latest("history_date", "history_id")
+        EighthSignup.history.filter(history_id=record.history_id).update(history_date=when)
+
+    def sign_up_before(self, user, lead_time, letter="A", **kwargs):
+        """Sign the user up for a new activity on 2025-10-01, the given time before the deadline."""
+        signup = self.sign_up(user, self.schedule(f"Activity {letter}", letter=letter), **{"own_signup": True, **kwargs})
+        self.set_last_change(signup, DEADLINE - lead_time)
+        return signup
 
 
 class EighthStatsTest(WrappedDataTestCase):
@@ -180,3 +193,106 @@ class EighthStatsTest(WrappedDataTestCase):
         placeholder = User.objects.create(id=HISTORICAL_USER_ID, username="placeholder")
         self.sign_up(placeholder, self.schedule("Chess"))
         self.assertEqual({}, build_eighth_stats(YEAR))
+
+
+class SignupTimingTest(WrappedDataTestCase):
+    def timing(self, user):
+        return build_eighth_stats(YEAR)[user.id]["timing"]
+
+    def test_lead_times(self):
+        user = self.make_user()
+        self.sign_up_before(user, datetime.timedelta(days=2), "A")
+        self.sign_up_before(user, datetime.timedelta(hours=1), "B")
+        self.sign_up_before(user, datetime.timedelta(minutes=3), "C")
+        self.assertEqual({"last_minute_signups": 1, "closest_call_seconds": 180, "median_lead_seconds": 3600}, self.timing(user))
+
+        # With an even number of signups, the median is between the middle two.
+        self.sign_up_before(user, datetime.timedelta(hours=3), "D")
+        self.assertEqual(7200, self.timing(user)["median_lead_seconds"])
+
+    def test_last_minute_window(self):
+        user = self.make_user()
+        second = datetime.timedelta(seconds=1)
+        # Exactly at the deadline and exactly 10 minutes before both count. One second outside of that does not.
+        for letter, lead_time in zip("ABCD", (0 * second, 600 * second, 601 * second, -1 * second), strict=True):
+            self.sign_up_before(user, lead_time, letter)
+
+        stats = build_eighth_stats(YEAR)[user.id]
+        self.assertEqual({"last_minute_signups": 2, "closest_call_seconds": 0, "median_lead_seconds": 600}, stats["timing"])
+        self.assertEqual(1, stats["after_deadline_signups"])
+
+    def test_late_signups(self):
+        user = self.make_user()
+        # The block was locked early, so this signup is late even though it was made before the deadline.
+        self.sign_up_before(user, datetime.timedelta(minutes=5), "A", after_deadline=True)
+        self.sign_up_before(user, datetime.timedelta(minutes=-5), "B")
+
+        stats = build_eighth_stats(YEAR)[user.id]
+        self.assertEqual(2, stats["after_deadline_signups"])
+        self.assertEqual({"last_minute_signups": 0, "closest_call_seconds": None, "median_lead_seconds": None}, stats["timing"])
+
+    def test_signups_by_administrators(self):
+        user = self.make_user()
+        self.sign_up_before(user, datetime.timedelta(minutes=5), "A", own_signup=False)
+        # Administrators can move students at any time. That is not the student being late.
+        self.sign_up_before(user, datetime.timedelta(minutes=-5), "B", own_signup=False)
+
+        stats = build_eighth_stats(YEAR)[user.id]
+        self.assertEqual(2, stats["total_signups"])
+        self.assertEqual(0, stats["after_deadline_signups"])
+        self.assertEqual({"last_minute_signups": 0, "closest_call_seconds": None, "median_lead_seconds": None}, stats["timing"])
+
+    def test_switching_activities(self):
+        user = self.make_user()
+        first, second = self.schedule("First"), self.schedule("Second")
+
+        signup = self.sign_up(user, first, own_signup=True)
+        self.set_last_change(signup, DEADLINE - datetime.timedelta(days=5))
+        EighthSignup.objects.filter(id=signup.id).update(created_time=DEADLINE - datetime.timedelta(days=5))
+        self.assertEqual(5 * 86400, self.timing(user)["median_lead_seconds"])
+
+        # Switching counts from the time of the switch, although it is still the same signup.
+        for scheduled, days in ((second, 4), (first, 3)):
+            signup.scheduled_activity = scheduled
+            signup.save()
+            self.set_last_change(signup, DEADLINE - datetime.timedelta(days=days))
+            self.assertEqual(days * 86400, self.timing(user)["median_lead_seconds"])
+
+        # Later changes that keep the activity, such as taking attendance, make no difference.
+        signup.was_absent = True
+        signup.save()
+        self.set_last_change(signup, DEADLINE + datetime.timedelta(days=1))
+        self.assertEqual(3 * 86400, self.timing(user)["median_lead_seconds"])
+
+    def test_missing_history(self):
+        user = self.make_user()
+        signup = self.sign_up(user, self.schedule("Chess"), own_signup=True)
+        EighthSignup.history.all().delete()
+        EighthSignup.objects.filter(id=signup.id).update(created_time=DEADLINE - datetime.timedelta(hours=2))
+        self.assertEqual(7200, self.timing(user)["median_lead_seconds"])
+
+        # Without any known time, the signup still counts, but not for the timing.
+        EighthSignup.objects.filter(id=signup.id).update(created_time=None)
+        self.assertIsNone(self.timing(user)["median_lead_seconds"])
+
+    def test_daylight_saving_time(self):
+        # The clocks go back on 2025-11-02, so one local day before this deadline is 25 hours.
+        user = self.make_user()
+        signup = self.sign_up(user, self.schedule("Chess", datetime.date(2025, 11, 2)), own_signup=True)
+        self.set_last_change(signup, timezone.make_aware(datetime.datetime(2025, 11, 1, 12, 40)))
+        self.assertEqual(25 * 3600, self.timing(user)["median_lead_seconds"])
+
+    def test_planning_style(self):
+        hour, day = 3600, 86400
+        for seconds, style in (
+            (None, None),
+            (0, "rushed"),
+            (hour - 1, "rushed"),
+            (hour, "steady"),
+            (day, "steady"),
+            (day + 1, "prudent"),
+            (7 * day, "prudent"),
+            (7 * day + 1, "planner"),
+        ):
+            with self.subTest(seconds=seconds):
+                self.assertEqual(style, planning_style(seconds))
