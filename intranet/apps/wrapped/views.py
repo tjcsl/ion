@@ -20,15 +20,12 @@ def wrapped_view(request):
 
 @login_required
 def wrapped_debug_view(request):
-    """Show the stored snapshot of the user given by ``?user=<username>``, even if Ion Wrapped is disabled.
-
-    Superusers can see everything. 8th period administrators can only see the 8th period section, because
-    everything else is about how the user browses Ion.
-    """
+    """Show the stored snapshot of ``?user=<username>``, even if Ion Wrapped is disabled."""
     if not (request.user.is_superuser or request.user.is_eighth_admin):
         raise PermissionDenied
 
     snapshot = get_object_or_404(WrappedSnapshot.objects.for_displayed_year(), user__username=request.GET.get("user", ""))
+    # How somebody browses Ion is none of the 8th period office's business.
     data = snapshot.data if request.user.is_superuser else {"eighth": snapshot.data["eighth"]}
 
     return JsonResponse(

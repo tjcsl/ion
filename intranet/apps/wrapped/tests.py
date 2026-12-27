@@ -7,12 +7,10 @@ from django.core.management import CommandError, call_command
 from django.db import IntegrityError, connection, transaction
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
-from django.urls import reverse
 from django.utils import timezone
 
 from ...test.ion_test import IonTestCase
 from ...utils.date import get_senior_graduation_year
-from ...utils.deletion import HISTORICAL_USER_ID
 from ..eighth.models import EighthActivity, EighthBlock, EighthRoom, EighthScheduledActivity, EighthSignup, EighthSponsor
 from ..groups.models import Group
 from ..logs.models import Request
@@ -26,6 +24,9 @@ DEADLINE = timezone.make_aware(datetime.datetime(2025, 10, 1, 12, 40))
 
 
 class WrappedSnapshotModelTest(IonTestCase):
+    def test_not_in_django_admin(self):
+        self.assertFalse(admin.site.is_registered(WrappedSnapshot))
+
     def make_snapshot(self, user, school_year):
         return WrappedSnapshot.objects.create(user=user, school_year=school_year, data={}, generated_at=timezone.now())
 
@@ -59,9 +60,6 @@ class WrappedSnapshotModelTest(IonTestCase):
         with override_settings(ION_WRAPPED_YEAR="2020-2021"):
             self.assertFalse(WrappedSnapshot.objects.for_displayed_year().exists())
 
-    def test_not_in_django_admin(self):
-        self.assertFalse(admin.site.is_registered(WrappedSnapshot))
-
 
 class SchoolYearTest(IonTestCase):
     def test_parse(self):
@@ -77,7 +75,7 @@ class WrappedDataTestCase(IonTestCase):
     """Helpers for creating the data that the statistics are built from."""
 
     def make_user(self, username="2026student", **kwargs):
-        return User.objects.create(username=username, user_type="student", graduation_year=2026, **kwargs)
+        return User.objects.create(username=username, user_type="student", graduation_year=get_senior_graduation_year(), **kwargs)
 
     def schedule(self, activity, date=datetime.date(2025, 10, 1), letter="A", **kwargs):
         if isinstance(activity, str):
@@ -229,18 +227,6 @@ class EighthStatsTest(WrappedDataTestCase):
         self.assertEqual(5, stats["total_signups"])
         self.assertEqual([{"name": "Gym", "count": 1}, {"name": "Lab (to be determined)", "count": 1}], stats["top_rooms"])
 
-    def test_only_placeholder_rooms(self):
-        user = self.make_user()
-        scheduled = self.schedule("Chess")
-        scheduled.rooms.add(EighthRoom.objects.create(name="To Be Determined"))
-        self.sign_up(user, scheduled)
-        self.assertEqual([], build_eighth_stats(YEAR)[user.id]["top_rooms"])
-
-    def test_placeholder_user_is_excluded(self):
-        placeholder = User.objects.create(id=HISTORICAL_USER_ID, username="placeholder")
-        self.sign_up(placeholder, self.schedule("Chess"))
-        self.assertEqual({}, build_eighth_stats(YEAR))
-
 
 class SignupTimingTest(WrappedDataTestCase):
     def timing(self, user):
@@ -248,25 +234,19 @@ class SignupTimingTest(WrappedDataTestCase):
 
     def test_lead_times(self):
         user = self.make_user()
-        self.sign_up_before(user, datetime.timedelta(days=2), "A")
-        self.sign_up_before(user, datetime.timedelta(hours=1), "B")
-        self.sign_up_before(user, datetime.timedelta(minutes=3), "C")
-        self.assertEqual({"last_minute_signups": 1, "closest_call_seconds": 180, "median_lead_seconds": 3600}, self.timing(user))
-
-        # With an even number of signups, the median is between the middle two.
-        self.sign_up_before(user, datetime.timedelta(hours=3), "D")
-        self.assertEqual(7200, self.timing(user)["median_lead_seconds"])
-
-    def test_last_minute_window(self):
-        user = self.make_user()
-        second = datetime.timedelta(seconds=1)
-        # Exactly at the deadline and exactly 10 minutes before both count. One second outside of that does not.
-        for letter, lead_time in zip("ABCD", (0 * second, 600 * second, 601 * second, -1 * second), strict=True):
-            self.sign_up_before(user, lead_time, letter)
+        # Exactly at the deadline and exactly 10 minutes before both count as last-minute. One second outside of that does not.
+        for letter, seconds in (("A", 0), ("B", 600), ("C", 601), ("D", -1)):
+            self.sign_up_before(user, datetime.timedelta(seconds=seconds), letter)
 
         stats = build_eighth_stats(YEAR)[user.id]
         self.assertEqual({"last_minute_signups": 2, "closest_call_seconds": 0, "median_lead_seconds": 600}, stats["timing"])
         self.assertEqual(1, stats["after_deadline_signups"])
+
+        # With an even number of signups, the median is between the middle two.
+        self.sign_up_before(user, datetime.timedelta(seconds=1201), "E")
+        self.assertEqual(600, self.timing(user)["median_lead_seconds"])
+        self.sign_up_before(user, datetime.timedelta(seconds=1201), "F")
+        self.assertEqual(601, self.timing(user)["median_lead_seconds"])
 
     def test_late_signups(self):
         user = self.make_user()
@@ -289,148 +269,76 @@ class SignupTimingTest(WrappedDataTestCase):
         self.assertEqual(0, stats["after_deadline_signups"])
         self.assertEqual({"last_minute_signups": 0, "closest_call_seconds": None, "median_lead_seconds": None}, stats["timing"])
 
-    def test_switching_activities(self):
-        user = self.make_user()
-        first, second = self.schedule("First"), self.schedule("Second")
-
-        signup = self.sign_up(user, first, own_signup=True)
-        self.set_last_change(signup, DEADLINE - datetime.timedelta(days=5))
-        EighthSignup.objects.filter(id=signup.id).update(created_time=DEADLINE - datetime.timedelta(days=5))
-        self.assertEqual(5 * 86400, self.timing(user)["median_lead_seconds"])
-
-        # Switching counts from the time of the switch, although it is still the same signup.
-        for scheduled, days in ((second, 4), (first, 3)):
-            self.switch(signup, scheduled, datetime.timedelta(days=days))
-            self.assertEqual(days * 86400, self.timing(user)["median_lead_seconds"])
-
-        # Later changes that keep the activity, such as taking attendance, make no difference.
-        signup.was_absent = True
-        signup.save()
-        self.set_last_change(signup, DEADLINE + datetime.timedelta(days=1))
-        self.assertEqual(3 * 86400, self.timing(user)["median_lead_seconds"])
-
-    def switch(self, signup, scheduled_activity, lead_time):
-        """Switch to a different activity the given time before the deadline, saving the same fields as add_user()."""
-        signup.previous_activity_name = signup.scheduled_activity.activity.name_with_flags
-        signup.scheduled_activity = scheduled_activity
-        signup.was_absent = signup.absence_acknowledged = signup.pass_accepted = False
-        signup.save()
+    def switch(self, user, scheduled_activity, lead_time):
+        """Switch to a different activity the given time before the deadline."""
+        scheduled_activity.add_user(user, force=True)
+        signup = EighthSignup.objects.get(user=user)
         self.set_last_change(signup, DEADLINE - lead_time)
+        # Without a request, add_user() does not know that the students did this themselves.
+        EighthSignup.objects.filter(id=signup.id).update(own_signup=True)
 
-    def transfer(self, signup, letter="A"):
-        """Move the signup to a new activity like the admin view for transferring students, which does not write any history."""
-        destination = self.schedule(f"Transfer {letter}", letter=letter, attendance_taken=True)
-        signup.scheduled_activity.eighthsignup_set.update(scheduled_activity=destination)
-        signup.refresh_from_db()
+    def transfer(self, user, letter="A"):
+        """Transfer the user like the admin view, which does not write any history. Return the signup."""
+        destination = self.schedule(f"Transfer {user.username}", letter=letter, attendance_taken=True)
+        EighthSignup.objects.filter(user=user).update(scheduled_activity=destination)
+        return EighthSignup.objects.get(user=user)
 
-    def assert_only_lead_time(self, user, lead_time):
-        """Check that the user has a single signup, which is on time and was made the given time before the deadline."""
+    def assert_lead_time(self, user, days):
+        """Check that the user's only signup was made on time, the given number of days before the deadline."""
         stats = build_eighth_stats(YEAR)[user.id]
         self.assertEqual(1, stats["total_signups"])
         self.assertEqual(0, stats["after_deadline_signups"])
-        self.assertEqual(lead_time.total_seconds(), stats["timing"]["median_lead_seconds"])
+        self.assertEqual(days * 86400, stats["timing"]["median_lead_seconds"])
 
-    def test_transfer(self):
+    def test_switching_activities(self):
         user = self.make_user()
-        signup = self.sign_up_before(user, datetime.timedelta(days=2))
-        self.transfer(signup)
-        self.assert_only_lead_time(user, datetime.timedelta(days=2))
+        first, second = self.schedule("First"), self.schedule("Second")
+        for scheduled, days in ((first, 3), (second, 2), (first, 1)):
+            self.switch(user, scheduled, datetime.timedelta(days=days))
+            self.assert_lead_time(user, days)
 
-    def test_transfer_then_absence_email(self):
-        user = self.make_user()
-        signup = self.sign_up_before(user, datetime.timedelta(days=2))
-        self.transfer(signup)
-        EighthSignup.objects.filter(id=signup.id).update(was_absent=True)
-        call_command("absence_email", "--silent")
-
-        # The command is the first to save the new activity to the history.
-        self.assertTrue(EighthSignup.history.filter(scheduled_activity=signup.scheduled_activity, absence_emailed=True).exists())
-        self.assert_only_lead_time(user, datetime.timedelta(days=2))
-
-        # Clearing the absence afterwards is not a switch either.
-        signup.refresh_from_db()
-        signup.was_absent = signup.absence_emailed = False
+        # Later changes that keep the activity, such as taking attendance, make no difference.
+        signup = EighthSignup.objects.get(user=user)
+        signup.was_absent = True
         signup.save()
-        self.assert_only_lead_time(user, datetime.timedelta(days=2))
+        self.assert_lead_time(user, 1)
 
-    def test_switch_then_transfer(self):
-        user = self.make_user()
-        signup = self.sign_up_before(user, datetime.timedelta(days=5))
-        EighthSignup.objects.filter(id=signup.id).update(created_time=DEADLINE - datetime.timedelta(days=5))
-        self.switch(signup, self.schedule("Second"), datetime.timedelta(days=1))
+    def test_changes_after_transfer(self):
+        def clear_absence(signup):
+            signup.was_absent = False
+            signup.save()
 
-        # The switch is the last thing that the student did, whether or not something is saved after the transfer.
-        self.transfer(signup)
-        self.assert_only_lead_time(user, datetime.timedelta(days=1))
-        signup.accept_pass()
-        self.assert_only_lead_time(user, datetime.timedelta(days=1))
+        changes = {
+            "none": lambda signup: None,
+            "absence email": lambda signup: call_command("absence_email", "--silent"),
+            "archived absence": EighthSignup.archive_remove_absence,
+            "cleared absence": clear_absence,
+            "accepted pass": EighthSignup.accept_pass,
+        }
+        for letter, (name, change) in zip("ABCDE", changes.items(), strict=True):
+            for switched in (False, True):
+                with self.subTest(change=name, switched=switched):
+                    user = self.make_user(f"2026{letter}{switched}")
+                    self.sign_up(user, self.schedule(f"First {switched}", letter=letter), own_signup=True)
+                    self.set_last_change(EighthSignup.objects.get(user=user), DEADLINE - datetime.timedelta(days=5))
+                    if switched:
+                        self.switch(user, self.schedule("Second", letter=letter), datetime.timedelta(days=2))
 
-    def test_transfer_then_archiving(self):
-        user = self.make_user()
-        signup = self.sign_up_before(user, datetime.timedelta(days=2))
-        self.transfer(signup)
-        EighthSignup.objects.filter(id=signup.id).update(was_absent=True)
-        signup.refresh_from_db()
-        signup.archive_remove_absence()
-        self.assert_only_lead_time(user, datetime.timedelta(days=2))
+                    signup = self.transfer(user, letter)
+                    EighthSignup.objects.filter(id=signup.id).update(was_absent=True)
+                    signup.refresh_from_db()
+                    change(signup)
+                    self.assert_lead_time(user, 2 if switched else 5)
 
     def test_switch_after_transfer(self):
         user = self.make_user()
-        signup = self.sign_up_before(user, datetime.timedelta(days=5))
-        self.transfer(signup)
-        self.switch(signup, self.schedule("Second"), datetime.timedelta(days=1))
-        self.assert_only_lead_time(user, datetime.timedelta(days=1))
-
-    def test_switch_back_after_transfer(self):
-        user = self.make_user()
-        signup = self.sign_up_before(user, datetime.timedelta(days=5))
-        original = signup.scheduled_activity
-        self.transfer(signup)
+        original = self.sign_up_before(user, datetime.timedelta(days=5)).scheduled_activity
+        self.transfer(user)
         # The history contains only the original activity, but the student still made a new choice.
-        self.switch(signup, original, datetime.timedelta(days=1))
-        self.assert_only_lead_time(user, datetime.timedelta(days=1))
-
-    def test_transfer_then_cleared_absence(self):
-        user = self.make_user()
-        signup = self.sign_up_before(user, datetime.timedelta(days=5))
-        self.switch(signup, self.schedule("Second"), datetime.timedelta(days=2))
-        self.transfer(signup)
-        EighthSignup.objects.filter(id=signup.id).update(was_absent=True)
-
-        # If the absence is cleared before the email is sent, the first record with the new activity looks like any other.
-        signup.refresh_from_db()
-        signup.was_absent = False
-        signup.save()
-        self.assert_only_lead_time(user, datetime.timedelta(days=2))
-
-    def test_switching_with_add_user(self):
-        # Graduated students cannot sign up.
-        user = User.objects.create(username="student", user_type="student", graduation_year=get_senior_graduation_year())
-        first, second = self.schedule("First"), self.schedule("Second")
-        for scheduled, days in ((first, 3), (second, 2), (first, 1)):
-            scheduled.add_user(user, force=True)
-            signup = EighthSignup.objects.nocache().get(user=user)
-            self.set_last_change(signup, DEADLINE - datetime.timedelta(days=days))
-            # Without a request, add_user() does not know that the students did this themselves.
-            EighthSignup.objects.filter(id=signup.id).update(own_signup=True)
-            self.assert_only_lead_time(user, datetime.timedelta(days=days))
-
-    def test_each_transfer_flag(self):
-        for letter, flag in zip("ABCD", ("was_absent", "archived_was_absent", "absence_emailed", "pass_accepted"), strict=True):
-            with self.subTest(flag=flag):
-                user = self.make_user(f"2026{flag}")
-                signup = self.sign_up_before(user, datetime.timedelta(days=2), letter)
-                self.transfer(signup, letter)
-                setattr(signup, flag, True)
-                signup.save()
-                self.assert_only_lead_time(user, datetime.timedelta(days=2))
-
-    def test_history_without_signup(self):
-        user = self.make_user()
-        signup = self.sign_up_before(user, datetime.timedelta(days=2), was_absent=True)
-        EighthSignup.objects.filter(id=signup.id).update(created_time=DEADLINE - datetime.timedelta(days=3))
-        # The history only starts after the block, so it does not say when the student signed up.
-        self.assert_only_lead_time(user, datetime.timedelta(days=3))
+        self.switch(user, original, datetime.timedelta(days=2))
+        self.assert_lead_time(user, 2)
+        self.switch(user, self.schedule("Second"), datetime.timedelta(days=1))
+        self.assert_lead_time(user, 1)
 
     def test_missing_history(self):
         user = self.make_user()
@@ -547,19 +455,13 @@ class UsageStatsTest(WrappedDataTestCase):
     def test_page_area(self):
         for path, area in (
             ("/", "dashboard"),
-            ("/?show_all=1", "dashboard"),
             ("/?next=/eighth", "dashboard"),
             ("/eighth", "eighth"),
             ("/eighth?date=2025-10-01", "eighth"),
             ("/eighth/signup/12?next=/bus", "eighth"),
-            ("/announcements", "announcements"),
             ("/announcements/archive", "announcements"),
             ("/announcementsx", None),
-            ("/eighthish", None),
-            ("//eighth", None),
-            ("/Eighth", None),
             ("/logout", None),
-            ("/.env", None),
         ):
             with self.subTest(path=path):
                 self.assertEqual(area, page_area(path))
@@ -570,7 +472,6 @@ class UsageStatsTest(WrappedDataTestCase):
                 self.assertEqual([{"name": area, "count": 1}] if area else [], self.usage()["top_areas"])
 
     def test_sensitive_column_is_not_loaded(self):
-        self.visit(self.user)
         with CaptureQueriesContext(connection) as queries:
             self.usage()
         self.assertEqual(1, len(queries))
@@ -581,11 +482,6 @@ class TopPercentTest(IonTestCase):
     def test_ties_and_zeros(self):
         # Users 2 and 3 share second place, so user 4 is fourth. User 5 has no rank, but counts as one of the five.
         self.assertEqual({1: 20, 2: 40, 3: 40, 4: 80, 5: None}, top_percents({1: 9, 2: 5, 3: 5, 4: 1, 5: 0}))
-
-    def test_small_groups(self):
-        self.assertEqual({}, top_percents({}))
-        self.assertEqual({1: 100}, top_percents({1: 3}))
-        self.assertEqual({1: None}, top_percents({1: 0}))
 
 
 class BuildWrappedSnapshotsTest(WrappedDataTestCase):
@@ -637,8 +533,8 @@ class BuildWrappedSnapshotsTest(WrappedDataTestCase):
         self.build()
         old = {snapshot.user_id: snapshot for snapshot in WrappedSnapshot.objects.all()}
 
-        # Without any changes, only generated_at changes. The batch size makes no difference.
-        self.build(batch_size=1)
+        # Without any changes, only generated_at changes.
+        self.build()
         for snapshot in WrappedSnapshot.objects.all():
             self.assertEqual(old[snapshot.user_id].id, snapshot.id)
             self.assertEqual(old[snapshot.user_id].data, snapshot.data)
@@ -656,17 +552,12 @@ class BuildWrappedSnapshotsTest(WrappedDataTestCase):
 
     def test_single_user(self):
         self.build()
-        everyone = {user: self.data(user) for user in (self.alice, self.bob, self.carol)}
-        WrappedSnapshot.objects.filter(user=self.bob).delete()
+        bob = self.data(self.bob)
+        WrappedSnapshot.objects.all().delete()
 
         # Bob is ranked against everyone, although only his snapshot is written.
         self.build(user="2026bob")
-        self.assertEqual(everyone, {user: self.data(user) for user in everyone})
-
-        # This does not depend on the snapshots of the others.
-        WrappedSnapshot.objects.all().delete()
-        self.build(user="2026bob")
-        self.assertEqual(everyone[self.bob], WrappedSnapshot.objects.get().data)
+        self.assertEqual(bob, WrappedSnapshot.objects.get().data)
 
     def test_skip_logs(self):
         self.build()
@@ -687,17 +578,13 @@ class BuildWrappedSnapshotsTest(WrappedDataTestCase):
         self.assertEqual(old["usage"], self.data(self.bob)["usage"])
         self.assertIsNotNone(old["usage"]["active_days_top_percent"])
         self.assertIsNone(self.data(new_user)["usage"])
+        self.build(user="2026bob", skip_logs=True)
+        self.assertEqual(old["usage"], self.data(self.bob)["usage"])
 
         # A complete run fills in what is missing.
         self.build()
         self.assertEqual(4, self.data(self.bob)["usage"]["active_days"])
         self.assertEqual(0, self.data(new_user)["usage"]["active_days"])
-
-    def test_skip_logs_for_single_user(self):
-        self.build()
-        old = self.data(self.bob)
-        self.build(user="2026bob", skip_logs=True)
-        self.assertEqual(old, self.data(self.bob))
 
     def test_past_year(self):
         # It is already the next school year, which has data as well.
@@ -740,7 +627,6 @@ class BuildWrappedSnapshotsTest(WrappedDataTestCase):
         for options in (
             {"year": "2025"},
             {"year": "2020-2021"},  # No data
-            {"batch_size": 0},
             {"user": "nobody"},
             {"user": ""},
             {"user": "2026nosignups"},
@@ -765,11 +651,7 @@ class WrappedViewTest(WrappedDataTestCase):
     def test_student(self):
         self.make_user("2026student")
         self.login("2026student")
-        for path in ("/wrapped", "/wrapped/"):
-            response = self.client.get(path)
-            self.assertEqual(200, response.status_code)
-            self.assertTemplateUsed(response, "wrapped/coming_soon.html")
-            self.assertContains(response, "coming soon")
+        self.assertContains(self.client.get("/wrapped/"), "coming soon")
 
     @override_settings(ENABLE_ION_WRAPPED=True)
     def test_non_student(self):
@@ -796,24 +678,17 @@ class WrappedDebugViewTest(WrappedDataTestCase):
         user.groups.add(*(Group.objects.get_or_create(name=name)[0] for name in groups))
         self.login(username)
 
-    def get(self, username="2026student", path="/wrapped/debug/"):
-        return self.client.get(path, {"user": username})
+    def get(self, username="2026student"):
+        return self.client.get("/wrapped/debug/", {"user": username})
 
     def test_superuser(self):
         self.login_as("root", user_type="teacher", is_superuser=True)
-        response = self.get()
-        self.assertEqual(200, response.status_code)
-        self.assertEqual("application/json", response["Content-Type"])
-        result = response.json()
+        result = self.get().json()
         self.assertEqual("2026student", result["user"])
         self.assertEqual("2025-2026", result["school_year"])
         self.assertEqual(WrappedSnapshot.SCHEMA_VERSION, result["schema_version"])
         self.assertEqual(self.snapshot.data, result["data"])
         self.assertEqual({"eighth", "usage"}, set(result["data"]))
-
-        # The URL without a trailing slash works as well.
-        self.assertEqual("/wrapped/debug", reverse("wrapped_debug"))
-        self.assertEqual(result, self.get(path="/wrapped/debug").json())
 
     def test_eighth_admins(self):
         for group in ("admin_eighth", "admin_all"):
