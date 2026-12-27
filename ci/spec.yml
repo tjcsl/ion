@@ -10,6 +10,11 @@
 name: CI
 on: [push, pull_request]
 
+# Cancel outdated runs when a pull request is updated. Pushes are never cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 defaults:
   run:
     shell: bash
@@ -35,20 +40,23 @@ env:
 
   repo_setup: &repo_setup
     name: Set up repo
-    uses: actions/checkout@v2
+    uses: actions/checkout@v4
 
   repo_setup_fetch_all: &repo_setup_fetch_all
     name: Set up repo (fetching all commits)
     uses: actions/checkout@v4
     with:
       fetch-depth: 0
+      # Commit messages are needed for the full history, but file contents aren't
+      filter: blob:none
 
-  setup_pip_cache: &setup_pip_cache
-    name: Set up pip cache
+  setup_uv_cache: &setup_uv_cache
+    name: Set up uv cache
     uses: actions/cache@v4
     with:
-      path: ~/.cache/pip
-      key: pip-${{ matrix.python-version }}
+      path: ~/.cache/uv
+      key: uv-${{ runner.os }}-${{ matrix.python-version }}-${{ hashFiles('requirements.txt') }}
+      restore-keys: uv-${{ runner.os }}-${{ matrix.python-version }}-
 
   setup_packages: &setup_packages
     name: Set up packages
@@ -58,10 +66,16 @@ env:
       sudo apt-get update
       sudo apt-get install -y libfreetype6-dev
 
-      pip install -U pip setuptools wheel
-      pip install -U \
+      # reportlab 3.6.13 doesn't compile as C23, the default since GCC 15
+      export CFLAGS="-std=gnu17"
+
+      pip install uv
+      uv pip install --system -U setuptools wheel
+      uv pip install --system -U \
         pre-commit coveralls pyyaml
-      pip install -U -r requirements.txt
+      uv pip install --system -U -r requirements.txt
+      # Only cache wheels we had to build; the rest are faster to download
+      uv cache prune --ci
 
       echo "PATH=$PATH" >> $GITHUB_ENV
 
@@ -81,9 +95,10 @@ jobs:
     steps:
       - *repo_setup
       - *python_setup
-      - *setup_pip_cache
-      - *setup_packages
-      - *copy_secret
+
+      # The hooks install their own dependencies, so Ion's aren't needed
+      - name: Set up pre-commit
+        run: pip install pre-commit
 
       - name: Run pre-commit
         run: 'pre-commit run --all-files'
@@ -100,7 +115,7 @@ jobs:
       # We need the full history so we can validate commit messages.
       - *repo_setup_fetch_all
       - *python_setup
-      - *setup_pip_cache
+      - *setup_uv_cache
       - *setup_packages
       - *copy_secret
 
@@ -125,9 +140,9 @@ jobs:
       - name: Install docs dependencies
         run: |
           # sphinxcontrib_django imports our django project, so we need the deps
-          pip install -U -r requirements.txt
+          uv pip install --system -U -r requirements.txt
           cd docs
-          pip install -U -r requirements.txt
+          uv pip install --system -U -r requirements.txt
 
       - name: Check docs build up to date
         run: ./scripts/build_ensure_no_changes.sh python3 scripts/build_docs.py
@@ -135,7 +150,15 @@ jobs:
       - name: Build docs
         run: |
           cd docs
-          make html
+          if [ "$PUBLISH_DOCS" = "true" ]; then
+            make html
+          else
+            # furo rebuilds the whole navigation tree for every page, which is
+            # most of the build time. Every page is still read and rendered.
+            make html SPHINXOPTS="-j auto -D html_theme=basic"
+          fi
+        env:
+          PUBLISH_DOCS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository_owner == 'tjcsl' }}
 
       - name: Push docs
         # Only run for pushes to the main Ion repo
@@ -147,6 +170,10 @@ jobs:
 
   tests:
     runs-on: ubuntu-latest
+
+    env:
+      # See .coveragerc
+      COVERAGE_CONCURRENCY: multiprocessing
 
     strategy:
       matrix:
@@ -167,21 +194,10 @@ jobs:
           - 6379:6379
         options: --entrypoint redis-server
 
-      postgres:
-        image: postgres:latest
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: postgres
-        ports:
-          - 5432:5432
-        # needed because the postgres container does not provide a healthcheck
-        options: --health-cmd pg_isready --health-interval 6s --health-timeout 5s --health-retries 9
-
     steps:
       - *repo_setup
       - *python_setup
-      - *setup_pip_cache
+      - *setup_uv_cache
       - *setup_packages
       - *copy_secret
 
@@ -196,37 +212,20 @@ jobs:
           npm install sass
           echo "PATH=${{ github.workspace }}/node_modules/.bin:$PATH" >> $GITHUB_ENV
 
-      # Postgres setup
-      - name: Set and create PGPASSFILE
-        run: |
-          set -e
-          PGPASSFILE=${{ runner.temp }}/.pgpass
-          echo "PGPASSFILE=$PGPASSFILE" >> $GITHUB_ENV
-          echo 127.0.0.1:5432:postgres:postgres:postgres >$PGPASSFILE
-          chmod 600 $PGPASSFILE
-
-      - name: Create database
-        run: psql -U postgres -h 127.0.0.1 -c 'create database ion'
-
       - name: install Kerberos
         run: |
           sudo apt update
           sudo apt install -y krb5-user
 
       # Tests
-      - name: Run tests (Fork)
-        if: github.repository_owner != 'tjcsl'
-        run: coverage run -a ./manage.py test --noinput --parallel 4
-      - name: Run tests (PR/Push)
-        if: github.repository_owner == 'tjcsl'  # Run single-threaded for accurate coverage reporting on Ion GitHub
-        run: coverage run -a ./manage.py test --noinput
-      # Check for unmigrated changes
-      - name: Check for unmigrated changes
-        run: coverage run -a ./manage.py makemigrations --noinput --check
-      - name: Migrate database
-        run: coverage run -a ./manage.py migrate
+      # Each process writes its own coverage file; they are combined below
+      - name: Run tests
+        run: coverage run ./manage.py test --noinput --parallel 4
       - name: Collect static files
-        run: coverage run -a ./manage.py collectstatic --noinput -v 0
+        run: coverage run ./manage.py collectstatic --noinput -v 0
+
+      - name: Combine coverage
+        run: coverage combine
 
       # Coveralls
       - name: Report coverage to Coveralls
@@ -245,15 +244,72 @@ jobs:
           coverage-reports: coverage.xml
           project-token: ${{ secrets.CODACY_PROJECT_TOKEN }}
 
+  migrations:
+    runs-on: ubuntu-latest
+
+    strategy:
+      matrix:
+        python-version: *python_versions
+      fail-fast: false
+
+    services:
+      redis:
+        image: redis:latest
+        ports:
+          - 6379:6379
+        options: --entrypoint redis-server
+
+      postgres:
+        image: postgres:latest
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        # needed because the postgres container does not provide a healthcheck
+        options: --health-cmd pg_isready --health-interval 6s --health-timeout 5s --health-retries 9
+
+    steps:
+      - *repo_setup
+      - *python_setup
+      - *setup_uv_cache
+      - *setup_packages
+      - *copy_secret
+
+      # Postgres setup
+      - name: Set and create PGPASSFILE
+        run: |
+          set -e
+          PGPASSFILE=${{ runner.temp }}/.pgpass
+          echo "PGPASSFILE=$PGPASSFILE" >> $GITHUB_ENV
+          echo 127.0.0.1:5432:postgres:postgres:postgres >$PGPASSFILE
+          chmod 600 $PGPASSFILE
+
+      - name: Create database
+        run: psql -U postgres -h 127.0.0.1 -c 'create database ion'
+
+      - name: Check for unmigrated changes
+        run: ./manage.py makemigrations --noinput --check
+      - name: Migrate database
+        run: ./manage.py migrate
+
   finish_success:
     needs:
       - linting
       - build
       - tests
+      - migrations
+
+    # A skipped job satisfies a required check, so always run and fail explicitly
+    if: always()
 
     runs-on: ubuntu-latest
 
     steps:
+      - name: Check that all jobs succeeded
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        run: exit 1
       - name: Tell Coveralls that parallel jobs have finished
         uses: coverallsapp/github-action@master
         with:
