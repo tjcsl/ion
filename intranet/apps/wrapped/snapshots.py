@@ -16,7 +16,7 @@ from ..logs.models import Request
 
 TOP_COUNT = 5
 LAST_MINUTE_WINDOW = datetime.timedelta(minutes=10)
-# Compared in lowercase. EighthRoom.to_be_determined also matches parts of names, which could leave out a real room.
+# compared in lowercase. EighthRoom.to_be_determined also matches parts of names, which could leave out a real room.
 PLACEHOLDER_ROOMS = ("to be announced", "to be assigned", "to be determined")
 
 # The first part of the paths that are counted as page areas, in addition to the dashboard at "/"
@@ -66,7 +66,7 @@ class SchoolYear:
 
     @property
     def times(self) -> tuple[datetime.datetime, datetime.datetime]:
-        """The start of the year and the start of the next one, in Ion's timezone."""
+        """The start of the year and the start of the next one, in ET"""
         start = datetime.datetime(self.first_year, 8, 1)
         end = datetime.datetime(self.first_year + 1, 8, 1)
         return timezone.make_aware(start), timezone.make_aware(end)
@@ -119,7 +119,7 @@ def top_counts(counts: Counter, names: dict | None = None) -> list[dict]:
 
 def load_scheduled_activities(year: SchoolYear) -> dict[int, ScheduledActivityInfo]:
     """Return every scheduled activity in the given year by ID."""
-    # Unlike select_related(), this shares the same block and activity objects between rows, which saves a lot of memory.
+    # Unlike select_related(), this shares the same block and activity objects between rows, which saves a lot of memory
     scheduled_activities = EighthScheduledActivity.objects.filter(block__date__range=year.dates).prefetch_related(
         "block", "rooms", "sponsors", "activity__rooms", "activity__sponsors"
     )
@@ -174,7 +174,7 @@ def timing_stats(lead_times: list[datetime.timedelta]) -> dict:
 
 
 def planning_style(median_lead_seconds: float | None) -> str | None:
-    """Return the planning style for a median lead time. This is for displaying a snapshot and is not stored."""
+    """Return planning style for a median lead time. This is for displaying snapshot and isn't stored."""
     if median_lead_seconds is None:
         return None
     lead_time = datetime.timedelta(seconds=median_lead_seconds)
@@ -188,7 +188,7 @@ def planning_style(median_lead_seconds: float | None) -> str | None:
 
 
 def build_eighth_stats(year: SchoolYear) -> dict[int, dict]:
-    """Return the 8th period statistics of every user with at least one signup in the given year, by user ID."""
+    """Return the 8th period stats of every user with at least one signup in the given year, by user ID."""
     scheduled_activities = load_scheduled_activities(year)
     signup_times = load_signup_times(year)
     tallies = defaultdict(EighthTally)

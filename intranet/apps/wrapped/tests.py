@@ -21,6 +21,7 @@ from .snapshots import SchoolYear, build_eighth_stats, build_usage_stats, page_a
 YEAR = SchoolYear.parse("2025-2026")
 # Signups for blocks on 2025-10-01 close at this time, because signup_time is 12:40 by default.
 DEADLINE = timezone.make_aware(datetime.datetime(2025, 10, 1, 12, 40))
+# Arbitrary school day so the date doesn't matter
 
 
 class WrappedSnapshotModelTest(IonTestCase):
@@ -38,25 +39,25 @@ class WrappedSnapshotModelTest(IonTestCase):
         with self.assertRaises(IntegrityError), transaction.atomic():
             self.make_snapshot(user, "2025-2026")
 
-        # Snapshots go away with their user.
+        # Snapshots go away with their user
         user.delete()
         self.assertEqual(0, WrappedSnapshot.objects.count())
 
     def test_displayed_year(self):
-        # Nothing has been built yet.
+        # Nothing built yet
         self.assertFalse(WrappedSnapshot.objects.for_displayed_year().exists())
 
         user = User.objects.create(username="2026student")
         old = self.make_snapshot(user, "2024-2025")
         new = self.make_snapshot(user, "2025-2026")
 
-        # By default, the newest year with snapshots is displayed.
+        # By default, the newest year displayed.
         self.assertEqual([new], list(WrappedSnapshot.objects.for_displayed_year()))
 
         with override_settings(ION_WRAPPED_YEAR="2024-2025"):
             self.assertEqual([old], list(WrappedSnapshot.objects.for_displayed_year()))
 
-        # A configured year without snapshots does not fall back to a different one.
+        # A config year without snapshots does not fall back to a different one
         with override_settings(ION_WRAPPED_YEAR="2020-2021"):
             self.assertFalse(WrappedSnapshot.objects.for_displayed_year().exists())
 
@@ -87,6 +88,7 @@ class WrappedDataTestCase(IonTestCase):
         return EighthSignup.objects.create(user=user, scheduled_activity=scheduled_activity, **kwargs)
 
     def visit(self, user, path="/", when=(2025, 10, 1, 9), method="GET"):
+        # Arbitrary school day so the date doesn't matter
         """Log a request at the given local time."""
         request = Request.objects.create(user=user, path=path, method=method, ip="", user_agent="", request='{"headers": "secret"}')
         if isinstance(when, tuple):
@@ -136,7 +138,9 @@ class EighthStatsTest(WrappedDataTestCase):
     def test_top_five_with_ties(self):
         user = self.make_user()
         for day, name in enumerate(("Golf", "Fencing", "Email", "Drama", "Chess", "Band"), start=1):
+            # Arbitrary labels to check
             self.sign_up(user, self.schedule(name, datetime.date(2025, 10, day)))
+            # Arbitrary school day so the date doesn't matter
         self.sign_up(user, self.schedule(EighthActivity.objects.get(name="Golf"), datetime.date(2025, 10, 7)))
 
         # Golf is on top with two signups. The others are tied, so they are in alphabetical order.

@@ -10,7 +10,7 @@ class WrappedSnapshotQuerySet(models.QuerySet):
 
 
 class WrappedSnapshot(models.Model):
-    """One user's Ion Wrapped statistics for one school year, written by the ``build_wrapped_snapshots`` command.
+    """One user's Ion Wrapped stats for one school year, written by the ``build_wrapped_snapshots`` command.
 
     Anything under a ``private`` key in ``data`` must never appear on something that can be shared.
     """
