@@ -186,6 +186,7 @@ ENABLE_ENRICHMENT_APP = True
 ENABLE_SENIOR_DESTINATIONS = False  # Disabled per school policy, October 2023
 
 ENABLE_ION_WRAPPED = False # Should be enabled close to EOY and through summer
+ION_WRAPPED_YEAR = None  # School year that Ion Wrapped shows, such as "2025-2026"; None means the newest year with snapshots
 # End toggles
 
 NOTIFY_ADMIN_EMAILS = None
@@ -414,7 +415,6 @@ LIST_OF_INDEPENDENT_CSS = [
     "printing",
     "polls",
     "groups",
-    "wrapped",
     "board",
     "announcements.form",
     "announcements.request",
