@@ -309,37 +309,9 @@ def take_attendance_view(request, scheduled_activity_id):
 
         present_user_ids = list(request.POST.keys())
 
-        if request.FILES.get("attendance"):
-            try:
-                csv_file = request.FILES["attendance"].read().decode("utf-8")
-                data = csv.DictReader(io.StringIO(csv_file))
-
-                unfound_users = []
-                for u in data:
-                    try:
-                        user = get_user_model().objects.filter(student_id=u["Email"].split("@")[0].strip())
-                        if len(user) != 1:
-                            unfound_users.append(u["Name"])
-                        else:
-                            present_user_ids.append(user[0])
-                    except KeyError:
-                        messages.info(request, f"Error on line containing {u}. If this line isn't blank, please contact an admin.")
-                if unfound_users:
-                    messages.success(
-                        request,
-                        "Took attendance from file, but could not find signups for {} who were present according to the Google Meet file.".format(
-                            ", ".join(unfound_users)
-                        ),
-                    )
-            except (csv.Error, ValueError, KeyError, IndexError):
-                messages.error(request, "Could not interpret file. Did you upload a Google Meet attendance report without modification?")
-
         csrf = "csrfmiddlewaretoken"
         if csrf in present_user_ids:
             present_user_ids.remove(csrf)
-
-        if "attendance" in present_user_ids:
-            present_user_ids.remove("attendance")
 
         absent_signups = EighthSignup.objects.filter(scheduled_activity=scheduled_activity).exclude(user__in=present_user_ids)
         absent_signups.update(was_absent=True)

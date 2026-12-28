@@ -371,7 +371,7 @@
                 {% endif %}
                 </div>
 
-                <form class="attendance-form" action="" method="post" enctype="multipart/form-data">
+                <form class="attendance-form" action="" method="post">
                     {% csrf_token %}
                     <table class="take-attendance-roster{% if not members %} no-members{% endif %}">
                         <thead>
@@ -425,10 +425,10 @@
                                             {{ member.name }}
                                         </a>
                                     </td>
-                                    <td class="sid-col id">{% if member.student_id %}
-                                        {{ member.student_id }}
+                                    <td class="sid-col">{% if member.student_id %}
+                                        <span class="id">{{ member.student_id }}</span> (Ion {{ member.id }})
                                     {% else %}
-                                        (Ion {{ member.id }})
+                                        <span class="id">(Ion {{ member.id }})</span>
                                     {% endif %}</td>
                                     <td style="text-align: center">{{ member.grade }}</td>
                                     <td class="email-col">{{ member.email }}</td>
@@ -445,13 +445,19 @@
                             {% endfor %}
                         </tbody>
                         <tfoot class="print-hide">
+                            {% if show_checkboxes and not no_edit_perm and not show_icons %}
                             <tr>
                                 <td colspan="5">
                                     <br>
-                                    <b>Take Attendance with Google Meet CSV Report:</b>
-                                    <input type="file" name="attendance" accept=".csv">
+                                    <label for="attendance-file"><b>Upload spreadsheet</b></label>
+                                    <input id="attendance-file" type="file" accept=".csv" aria-describedby="attendance-file-help">
+                                    <p id="attendance-file-help">
+                                        List the Ion IDs of students who are present. Put one ID per row in column A, with no header, and export as CSV.
+                                        Review the checkboxes before saving.
+                                    </p>
                                 </td>
                             </tr>
+                            {% endif %}
                             <tr>
                                 <td colspan="5">
                                 {% if no_edit_perm %}
