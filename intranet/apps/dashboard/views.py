@@ -62,6 +62,8 @@ def gen_schedule(user, num_blocks: int = 6, surrounding_blocks: Iterable[EighthB
     if not surrounding_blocks:
         return None, False
 
+    from ..eighth.views.attendance import check_attendance_open  # noqa: PLC0415
+
     # Use select_related to reduce query count
     signups = EighthSignup.objects.filter(user=user, scheduled_activity__block__in=surrounding_blocks).select_related(
         "scheduled_activity", "scheduled_activity__block", "scheduled_activity__activity"
@@ -108,6 +110,8 @@ def gen_schedule(user, num_blocks: int = 6, surrounding_blocks: Iterable[EighthB
             "signup_time": b.signup_time,
             "signup_time_future": b.signup_time_future(),
             "rooms": rooms,
+            "attendance_open": current_sched_act is not None and check_attendance_open(current_sched_act) is None,
+            "sch_act_id": current_sched_act.pk if current_sched_act else None,
         }
         schedule.append(info)
 

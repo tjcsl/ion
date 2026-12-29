@@ -317,10 +317,14 @@ class EighthAdminSchedulingTest(EighthAbstractTest):
         self.assertEqual(schact_b1, response.context["source_act"])
         self.assertEqual(schact_a1, response.context["dest_act"])
 
+        user.eighthsignup_set.filter(scheduled_activity=schact_b1).update(attendance_marked=True)
+
         # Attempt move user from `schact_b1` to `schact_a1`, removing the signup for `schact_a2`
         self.client.post(reverse("eighth_admin_transfer_students_action"), {"source_act": schact_b1.id, "dest_act": schact_a1.id})
         self.assertEqual(len(user.eighthsignup_set.filter(scheduled_activity__block=block_a)), 1)
-        self.assertEqual(user.eighthsignup_set.get(scheduled_activity__block=block_a).scheduled_activity, schact_a1)
+        signup = user.eighthsignup_set.get(scheduled_activity__block=block_a)
+        self.assertEqual(signup.scheduled_activity, schact_a1)
+        self.assertFalse(signup.attendance_marked)
         self.assertFalse(user.eighthsignup_set.filter(scheduled_activity__block=block_b).exists())
 
     def test_remove_duplicates_view(self):

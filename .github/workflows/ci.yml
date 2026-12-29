@@ -255,16 +255,18 @@
                     "run": "coverage run -a ./manage.py collectstatic --noinput -v 0"
                 },
                 {
-                    "name": "Report coverage to Coveralls",
-                    "uses": "AndreMiras/coveralls-python-action@develop",
-                    "with": {
-                        "parallel": true
-                    }
+                    "name": "Build coverage XML file",
+                    "run": "coverage xml"
                 },
                 {
-                    "name": "Build coverage XML file",
-                    "if": "github.repository_owner == 'tjcsl' && github.event_name != 'pull_request'",
-                    "run": "coverage xml"
+                    "name": "Report coverage to Coveralls",
+                    "uses": "coverallsapp/github-action@v2.3.8",
+                    "with": {
+                        "file": "coverage.xml",
+                        "format": "cobertura",
+                        "flag-name": "python-${{ matrix.python-version }}-node-${{ matrix.node-version }}",
+                        "parallel": true
+                    }
                 },
                 {
                     "name": "Report coverage to Codacy",
@@ -287,7 +289,7 @@
             "steps": [
                 {
                     "name": "Tell Coveralls that parallel jobs have finished",
-                    "uses": "coverallsapp/github-action@master",
+                    "uses": "coverallsapp/github-action@v2.3.8",
                     "with": {
                         "github-token": "${{ secrets.GITHUB_TOKEN }}",
                         "parallel-finished": true

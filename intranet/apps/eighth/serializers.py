@@ -6,10 +6,12 @@ import logging
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Count
+from django.utils.functional import cached_property
 from rest_framework import serializers
 from rest_framework.reverse import reverse
 
 from .models import EighthActivity, EighthBlock, EighthScheduledActivity, EighthSignup, EighthSponsor
+from .views.attendance import check_attendance_open
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +93,10 @@ class EighthBlockDetailSerializer(serializers.Serializer):
     block_letter = serializers.CharField(max_length=10)
     comments = serializers.CharField(max_length=100)
 
+    @cached_property
+    def attendance_windows(self):
+        return {}
+
     def process_scheduled_activity(
         self,
         scheduled_activity,
@@ -139,6 +145,8 @@ class EighthBlockDetailSerializer(serializers.Serializer):
             "name_with_flags_for_user": name_with_flags_for_user,
             "description": activity.description,
             "cancelled": scheduled_activity.cancelled,
+            "attendance_open": check_attendance_open(scheduled_activity, windows=self.attendance_windows) is None,
+            "attendance_url": reverse("student_attendance", args=[scheduled_activity.id]),
             "favorited": activity.id in favorited_activities,
             "subscribed_to": activity.id in subscribed_activities,
             "subscriptions_enabled": subscriptions_enabled,
@@ -188,7 +196,7 @@ class EighthBlockDetailSerializer(serializers.Serializer):
         scheduled_activity=None,
     ):
         if scheduled_activity is None:
-            scheduled_activity = EighthScheduledActivity.objects.get(block_id=block_id, activity_id=activity_id)
+            scheduled_activity = EighthScheduledActivity.objects.select_related("activity", "block").get(block_id=block_id, activity_id=activity_id)
         return self.process_scheduled_activity(
             scheduled_activity,
             self.context["request"],
@@ -227,7 +235,7 @@ class EighthBlockDetailSerializer(serializers.Serializer):
         # administrative", so we just sort by each in turn. The exact order of administrative activities does not matter *too* much.
         scheduled_activities = (
             block.eighthscheduledactivity_set.exclude(activity__deleted=True)
-            .select_related("activity")
+            .select_related("activity", "block")
             .order_by("activity__administrative", "administrative", "activity__name")
         )
 

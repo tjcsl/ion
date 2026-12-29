@@ -444,7 +444,9 @@ def transfer_students_action(request):
                     signup.delete()
                     logger.debug("Deleted %s signup", signup)
 
-                source_act.eighthsignup_set.update(scheduled_activity=dest_act)
+                source_act.eighthsignup_set.exclude(scheduled_activity=dest_act).invalidated_update(
+                    scheduled_activity=dest_act, attendance_marked=False
+                )
 
             invalidate_obj(source_act)
             invalidate_obj(dest_act)
@@ -460,7 +462,9 @@ def transfer_students_action(request):
             # If we are moving students between activities in the same block, deleting signups is bad because we aren't
             # able to then edit them. Duplicate signups are also not an issue.
             with transaction.atomic():
-                source_act.eighthsignup_set.update(scheduled_activity=dest_act)
+                source_act.eighthsignup_set.exclude(scheduled_activity=dest_act).invalidated_update(
+                    scheduled_activity=dest_act, attendance_marked=False
+                )
 
             invalidate_obj(source_act)
             invalidate_obj(dest_act)

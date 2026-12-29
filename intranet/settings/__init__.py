@@ -983,6 +983,8 @@ NEAR_GRADUATION_DAYS = 50
 # taking attendance (10PM)
 ATTENDANCE_LOCK_HOUR = 22
 
+ATTENDANCE_CODE_BUFFER = 20
+
 # The number of days to show an absence message (2 weeks)
 CLEAR_ABSENCE_DAYS = 14
 

@@ -82,6 +82,9 @@
                     <a href="{% url 'eighth_signup' block.id %}" class="btn-link" title="Click to sign up.">Sign Up</a>
                 {% endif %}
             </div>
+            {% if block.attendance_open %}
+                <a class="btn-link" href="{% url 'student_attendance' block.sch_act_id %}">Enter Attendance Code</a>
+            {% endif %}
             {% if block.current_signup_cancelled %}
                 <div class="block-info{% if block.is_today and block.signup_time %} with-timeleft{% endif %}">
                     <i class="fas fa-info-circle"></i> This activity was <b style="color: red">cancelled.</b> {% if block.locked %}Visit 8th Pd. Office{% else %}Select another activity.{% endif %}

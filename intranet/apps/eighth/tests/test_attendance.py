@@ -1,5 +1,6 @@
 import csv
 import tempfile
+from datetime import timedelta
 
 from django.contrib.auth import get_user_model
 from django.urls import reverse
@@ -57,6 +58,61 @@ class EighthAttendanceTestCase(EighthAbstractTest):
 
         # Make sure EighthSignup object hasn't been marked absent for user3.
         self.assertFalse(EighthSignup.objects.get(user=user3, scheduled_activity=schact1).was_absent)
+
+    def test_student_check_in_initializes_attendance_once(self):
+        block = EighthBlock.objects.create(date=timezone.localdate() + timedelta(days=1), block_letter="A")
+        activity = EighthActivity.objects.create(name="Code attendance")
+        scheduled = EighthScheduledActivity.objects.create(block=block, activity=activity, code_mode=1)
+        other_student = get_user_model().objects.create(username="otherstudent", graduation_year=self.user.graduation_year)
+        accepted_student = get_user_model().objects.create(username="acceptedstudent", graduation_year=self.user.graduation_year)
+        first = EighthSignup.objects.create(scheduled_activity=scheduled, user=self.user, after_deadline=True)
+        other = EighthSignup.objects.create(scheduled_activity=scheduled, user=other_student)
+        accepted = EighthSignup.objects.create(scheduled_activity=scheduled, user=accepted_student, after_deadline=True, pass_accepted=True)
+        url = reverse("student_attendance", args=[scheduled.pk])
+
+        self.client.force_login(self.user)
+        self.assertEqual(self.client.post(url, {"code": scheduled.attendance_code}).status_code, 302)
+        scheduled.refresh_from_db()
+        first.refresh_from_db()
+        other.refresh_from_db()
+        accepted.refresh_from_db()
+        self.assertTrue(scheduled.attendance_taken)
+        self.assertTrue(first.attendance_marked)
+        self.assertTrue(first.pass_accepted)
+        self.assertFalse(first.was_absent)
+        self.assertFalse(other.attendance_marked)
+        self.assertTrue(other.was_absent)
+        self.assertFalse(accepted.was_absent)
+
+        self.client.force_login(other_student)
+        self.assertEqual(self.client.post(url, {"code": scheduled.attendance_code}).status_code, 302)
+        first.refresh_from_db()
+        other.refresh_from_db()
+        self.assertFalse(first.was_absent)
+        self.assertTrue(other.attendance_marked)
+        self.assertFalse(other.was_absent)
+
+        self.make_admin()
+        roster_url = reverse("eighth_take_attendance", args=[scheduled.pk])
+        self.assertEqual(self.client.post(roster_url, {"initially_present": accepted.user_id, accepted.user_id: "on"}).status_code, 302)
+        first.refresh_from_db()
+        other.refresh_from_db()
+        self.assertFalse(first.was_absent)
+        self.assertFalse(other.was_absent)
+
+        response = self.client.get(roster_url)
+        self.assertContains(response, f'name="initially_present" value="{first.user_id}"')
+        self.assertEqual(
+            self.client.post(
+                roster_url,
+                {"initially_present": [first.user_id, other.user_id, accepted.user_id], other.user_id: "on", accepted.user_id: "on"},
+            ).status_code,
+            302,
+        )
+        first.refresh_from_db()
+        other.refresh_from_db()
+        self.assertTrue(first.was_absent)
+        self.assertFalse(other.was_absent)
 
     def test_take_attendance_clear_bit(self):
         """Tests the "clear attendance bit" feature."""
