@@ -139,14 +139,17 @@ $(function () {
         }
 
         //Speed multiplier for the snow falling
+        // Past this, bigger/faster snow just makes the page unusable.
+        var effectStreak = Math.min(Math.abs(parseInt(dayStreak, 10)) || 1, 20);
+
         if (typeof sinkspeed === "undefined") {
             //They have more elements and do piling. This increases the amount of time it takes for significant slowdown.
-            var sinkspeed = fastbrowser ? dayStreak / 6 : 0.5;
+            var sinkspeed = fastbrowser ? effectStreak / 6 : 0.5;
         }
 
         if (typeof snowmaxsize === "undefined" || typeof snowminsize === "undefined") {
             //Maximum size of snowflakes
-            var snowmaxsize = mobile ? 44 : 20 + 2*Math.abs(parseInt(dayStreak));
+            var snowmaxsize = mobile ? 44 : 20 + 2 * effectStreak;
             //Miniumum size of snowflakes
             var snowminsize = mobile ? 16 : 8;
         }
@@ -163,6 +166,9 @@ $(function () {
 
         //IE cannot do canvas
         fastpile = fastpile && !ie;
+        //Max flakes left behind in the pile. Each one is a DOM node, so without a cap
+        //the pile grows forever and eventually crashes the tab.
+        var maxpiled = 300;
         //Resolution of snow depth data
         var heightbuckets = 200;
         //End Config
@@ -440,6 +446,14 @@ $(function () {
                         container.appendChild(snowflakes[i]);
                     }
                 }
+            }
+
+            //Melt the pile once it has too many flakes (container also holds the falling flakes and santa).
+            if (container.childElementCount > snowflakes.length + 1 + maxpiled) {
+                Array.prototype.slice.call(container.children).forEach(function (el) {
+                    if (el !== santa && snowflakes.indexOf(el) === -1) container.removeChild(el);
+                });
+                snowheight.fill(screenheight);
             }
 
             setTimeout(function () {
